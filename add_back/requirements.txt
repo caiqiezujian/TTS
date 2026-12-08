@@ -1,0 +1,5 @@
+# CPU-only; keep the existing TTS/PyTorch/CUDA environment.
+numpy>=1.26.4,<3
+scipy>=1.10,<2
+soundfile>=0.13.1,<0.14
+PyYAML>=6.0.2,<7

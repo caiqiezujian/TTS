@@ -1,0 +1,38 @@
+# Kaldi VoxCeleb v2 原配方的类别/SNR参数；干扰明显强于 config.yaml。
+# 每个输入随机选一个类别输出一份 WAV，并非原脚本每条导出多份。
+input:
+  dir: /data/data_process/yb/multilingual_asr/data/TTS-translations
+  recursive: true
+  extensions: [.wav, .flac, .ogg, .mp3]
+  exclude_dirs: [segments]
+background:
+  root: /data/yb/datasets/musan
+  max_peak_ratio: null         # 原配方模式关闭额外背景峰值约束
+  categories:
+    noise:
+      weight: 1.0
+      mode: foreground
+      snr_db: [15, 10, 5, 0]
+      snr_mode: choice
+      count: [1]
+      interval_seconds: 1.0
+    music:
+      weight: 1.0
+      mode: background
+      snr_db: [15, 10, 8, 5]
+      snr_mode: choice
+      count: [1]
+    speech:
+      weight: 1.0
+      mode: background
+      snr_db: [20, 17, 15, 13]
+      snr_mode: choice
+      count: [3, 4, 5, 6, 7]
+seed: 42
+runtime:
+  workers: 8
+  progress_every: 100
+output:
+  dir: /data/data_process/yb/multilingual_asr/data/TTS-translations-kaldi
+  peak: 0.98
+  resume: true

@@ -1,0 +1,38 @@
+# 相对路径以本配置文件所在目录为准；这是一份轻背景音配置。
+input:
+  dir: /data/data_process/yb/multilingual_asr/data/TTS-translations
+  recursive: true
+  extensions: [.wav, .flac, .ogg, .mp3]
+  exclude_dirs: [segments]  # 跳过 TTS 的中间片段；普通文件夹可改成 []
+
+background:
+  root: /data/yb/datasets/musan  # 解压后包含 noise/、music/、speech/ 的目录
+  max_peak_ratio: 0.25         # 背景总峰值最多为原人声峰值的25%；必要时进一步降低背景
+  categories:
+    noise:
+      weight: 1.0
+      mode: background
+      snr_db: [25, 30]         # SNR 越大，背景越轻；在此区间均匀随机
+      snr_mode: uniform
+      count: [1]
+    music:
+      weight: 0.0             # 改为正数启用；MUSAN music 不保证全部没有歌词
+      mode: background
+      snr_db: [25, 30]
+      snr_mode: uniform
+      count: [1]
+    speech:
+      weight: 0.0             # 默认不叠加其他人的讲话
+      mode: background
+      snr_db: [25, 30]         # 每层各自的 SNR；多层叠加后总背景会更大
+      snr_mode: uniform
+      count: [3, 4, 5, 6, 7]
+
+seed: 42
+runtime:
+  workers: 8                  # CPU 进程数，无需 GPU
+  progress_every: 100
+output:
+  dir: /data/data_process/yb/multilingual_asr/data/TTS-translations-bg
+  peak: 0.98                  # 必要时整体衰减，防止削波；不会自动放大音频
+  resume: true
