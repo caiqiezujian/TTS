@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Batch background augmentation: python3 add_back/run.py --config add_back/config.yaml."""
+"""Folder-to-folder background augmentation; defaults are fixed below."""
 from __future__ import annotations
 
 import argparse
@@ -17,6 +17,33 @@ if __package__ in {None, ""}:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from add_back.data import load_config, prepare, validate
+
+
+# 日常使用只需修改输入、输出目录。声音参数固定在这里，不需要 YAML。
+INPUT_DIR = "/data/data_process/yb/multilingual_asr/data/TTS-translations"
+OUTPUT_DIR = "/data/data_process/yb/multilingual_asr/data/TTS-translations-bg"
+BACKGROUND_DIR = Path(__file__).resolve().parent / "backgrounds"
+SNR_DB = (25.0, 30.0)           # 越大背景越轻；每条音频在此范围随机选择。
+MAX_BACKGROUND_PEAK_RATIO = 0.25
+OUTPUT_PEAK = 0.98
+WORKERS = 8                    # CPU 进程数。
+SEED = 42
+RECURSIVE = True
+EXCLUDE_DIRS = ("segments",)   # 跳过 TTS 中间片段；普通目录需要全处理时可改成 ()。
+
+
+def default_config():
+    """The normal entry point has no YAML or external corpus prerequisite."""
+    return {
+        "input": {"dir": str(Path(INPUT_DIR).expanduser().resolve()), "recursive": RECURSIVE,
+                  "extensions": [".wav", ".flac", ".ogg", ".mp3"], "exclude_dirs": list(EXCLUDE_DIRS)},
+        "background": {"root": str(BACKGROUND_DIR), "max_peak_ratio": MAX_BACKGROUND_PEAK_RATIO,
+                       "categories": {"noise": {"weight": 1.0, "mode": "background",
+                                                "snr_db": list(SNR_DB), "snr_mode": "uniform", "count": [1]}}},
+        "seed": SEED,
+        "runtime": {"workers": WORKERS, "progress_every": 100},
+        "output": {"dir": str(Path(OUTPUT_DIR).expanduser().resolve()), "peak": OUTPUT_PEAK, "resume": True},
+    }
 
 
 def atomic_json(path, value):
@@ -168,14 +195,15 @@ def run(config, plan):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Add MUSAN background sounds to a folder, using Kaldi-style SNR mixing on CPU")
-    parser.add_argument("--config", default=str(Path(__file__).with_name("config.yaml")))
-    parser.add_argument("--input-dir")
-    parser.add_argument("--output-dir")
-    parser.add_argument("--workers", type=int)
+    parser = argparse.ArgumentParser(description="Add bundled quiet background sounds to an audio folder; settings are fixed in run.py")
+    # Explicit YAML remains available for old scripts and the full Kaldi recipe.
+    parser.add_argument("--config", help=argparse.SUPPRESS)
+    parser.add_argument("--input-dir", help="Input audio folder; defaults to INPUT_DIR in run.py")
+    parser.add_argument("--output-dir", help="Output WAV folder; defaults to OUTPUT_DIR in run.py")
+    parser.add_argument("--workers", type=int, help=argparse.SUPPRESS)
     parser.add_argument("--dry-run", action="store_true", help="Check audio headers/configuration and show paths; do not write audio")
     args = parser.parse_args(argv)
-    config = load_config(args.config)
+    config = load_config(args.config) if args.config else default_config()
     for field in ("input", "output"):
         value = getattr(args, field + "_dir")
         if value:
@@ -183,6 +211,9 @@ def main(argv=None):
     if args.workers is not None:
         config["runtime"]["workers"] = args.workers
     validate(config)
+    if not args.config and not Path(config["background"]["root"]).is_dir():
+        raise ValueError("Bundled background library is missing. Pull the complete repository including "
+                         "add_back/backgrounds/, or update BACKGROUND_DIR in run.py.")
     plan = prepare(config)
     print(json.dumps({"records": len(plan["records"]), "workers": config["runtime"]["workers"],
                       "background_files": {name: len(rows) for name, rows in plan["pools"].items()},

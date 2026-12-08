@@ -2,7 +2,7 @@
 
 面向 **Linux + 8 × A800 80GB** 的第一版中英文语音生成流水线。默认 `Qwen/Qwen3-TTS-12Hz-0.6B-Base`，从参考录音库为每条原始文本选择一个固定音色。主要参数集中在 `config.yaml`。
 
-生成后的音频可以用独立的 [add_back 批量背景音工具](add_back/README.md) 处理：配置一个输入文件夹，按 Kaldi VoxCeleb 的 SNR 混音方式加入 MUSAN 背景，默认使用较轻的 25～30 dB SNR，CPU 多进程运行，原始音频保留。
+生成后的音频可以用独立的 [add_back 批量背景音工具](add_back/README.md) 处理：在 `add_back/run.py` 顶部填写输入、输出文件夹即可运行，音量和并行参数固定在代码内。工具使用随仓库提供的小型 MUSAN 背景库，以较轻的 25～30 dB SNR 混音，CPU 多进程运行，原始音频保留。
 
 ### 用逐句 TTS 拼接语种切换音频
 

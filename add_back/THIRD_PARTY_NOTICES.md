@@ -34,7 +34,7 @@
 
 ## MUSAN
 
-MUSAN 是单独下载的背景音频数据集，不随本代码仓库分发。
+本仓库的 `backgrounds/` 包含从 MUSAN 选取的小型环境音素材库；逐文件来源、原始许可、校验值和裁剪信息见该目录。完整 MUSAN 数据集仍通过可选下载器单独获取。
 
 - 官方入口：[OpenSLR SLR17](https://www.openslr.org/17/)
 - 原始作者：David Snyder、Guoguo Chen、Daniel Povey

@@ -7,3 +7,5 @@
 voices/**/*.txt text eol=lf
 # Preserve upstream license and attribution notices byte-for-byte.
 voices/licenses/* -text -whitespace
+add_back/backgrounds/licenses/* -text -whitespace
+add_back/backgrounds/noise/*.wav binary

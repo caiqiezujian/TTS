@@ -1,4 +1,4 @@
-# 相对路径以本配置文件所在目录为准；这是一份轻背景音配置。
+# 可选高级配置；默认 python3 add_back/run.py 直接使用 run.py 内的常量。
 input:
   dir: /data/data_process/yb/multilingual_asr/data/TTS-translations
   recursive: true
@@ -6,7 +6,7 @@ input:
   exclude_dirs: [segments]  # 跳过 TTS 的中间片段；普通文件夹可改成 []
 
 background:
-  root: /data/yb/datasets/musan  # 解压后包含 noise/、music/、speech/ 的目录
+  root: ./backgrounds          # 随代码提供的小型 noise 素材库；扩展时可指向完整 MUSAN
   max_peak_ratio: 0.25         # 背景总峰值最多为原人声峰值的25%；必要时进一步降低背景
   categories:
     noise:
