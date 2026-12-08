@@ -157,17 +157,19 @@ def load_jobs(translations: Path, tts_dir: Path) -> tuple[list[dict], list[dict]
     return jobs, issues
 
 
-def _choose_insertions(group, quota_unit):
+def _choose_insertions(group, quota_unit, insertion_percent):
     if quota_unit == "rows":
-        return {job["source_audio"] for job in group[:(len(group) + 4) // 8]}
+        count = (len(group) * insertion_percent + 50) // 100
+        return {job["source_audio"] for job in group[:count]}
     weights = [len(job["edits"]) for job in group]
     total = sum(weights)
+    target = total * insertion_percent  # Target sentence count in hundredths.
     # Zero is feasible. Any sum greater than twice the target is farther away.
-    limit = total // 4
+    limit = min(total, 2 * target // 100)
     mask = (1 << (limit + 1)) - 1
     reachable = 1
     previous = {}
-    preferred = (total + 4) // 8
+    preferred = (target + 50) // 100
     for index, weight in enumerate(weights):
         if reachable & (1 << preferred):
             break
@@ -180,7 +182,7 @@ def _choose_insertions(group, quota_unit):
             previous[bit.bit_length() - 1] = index
             new ^= bit
     # Use the larger count when two feasible integer sums are equally close.
-    count = min((0, *previous), key=lambda n: (abs(8 * n - total), -n))
+    count = min((0, *previous), key=lambda n: (abs(100 * n - target), -n))
     selected = set()
     while count:
         index = previous[count]
@@ -189,8 +191,10 @@ def _choose_insertions(group, quota_unit):
     return selected
 
 
-def assign_modes(jobs, seed, quota_unit="tts") -> dict[str, str]:
-    """Choose the achievable insertion count nearest one eighth within each source language."""
+def assign_modes(jobs, seed, quota_unit="tts", insertion_percent=50) -> dict[str, str]:
+    """Choose the achievable insertion count nearest the target within each source language."""
+    if type(insertion_percent) is not int or not 0 <= insertion_percent <= 100:
+        raise ValueError("insertion_percent must be an integer between 0 and 100")
     if quota_unit not in {"rows", "tts"}:
         raise ValueError("quota_unit must be 'rows' or 'tts'")
     groups, modes = defaultdict(list), {}
@@ -205,6 +209,6 @@ def assign_modes(jobs, seed, quota_unit="tts") -> dict[str, str]:
     for language, group in groups.items():
         group.sort(key=lambda job: job["source_audio"])
         random.Random(f"{seed}/{language}").shuffle(group)
-        for source in _choose_insertions(group, quota_unit):
+        for source in _choose_insertions(group, quota_unit, insertion_percent):
             modes[source] = "insertion"
     return modes

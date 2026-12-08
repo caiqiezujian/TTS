@@ -25,6 +25,7 @@ OUTPUT_AUDIO_DIR = Path("/data/augmented/codeswitch_wavs")      # 新 WAV 目录
 WORKERS = 4
 SEED = 42
 QUOTA_UNIT = "tts"  # "tts" 按匹配句数分配；"rows" 按原录音条数分配
+INSERTION_PERCENT = 50  # 各源语种插入式占比（%）；其余使用替换式
 
 
 FIRST_AUDIO = re.compile(r'^\s*\{\s*"audios"\s*:\s*')
@@ -146,7 +147,8 @@ def write_line(handle, row):
     handle.write(json.dumps(row, ensure_ascii=False, allow_nan=False, default=str) + "\n")
 
 
-def run(original_jsonl, translations, tts_dir, output, *, seed=SEED, workers=WORKERS, quota_unit=QUOTA_UNIT):
+def run(original_jsonl, translations, tts_dir, output, *, seed=SEED, workers=WORKERS,
+        quota_unit=QUOTA_UNIT, insertion_percent=INSERTION_PERCENT):
     if workers < 1 or quota_unit not in {"tts", "rows"}:
         raise ValueError("WORKERS 须为正整数，QUOTA_UNIT 须为 'tts' 或 'rows'")
     original_jsonl, translations, tts_dir, output = (p.resolve() for p in
@@ -161,7 +163,7 @@ def run(original_jsonl, translations, tts_dir, output, *, seed=SEED, workers=WOR
     jobs, issues = load_jobs(translations, tts_dir)
     print(f"已匹配 {len(jobs)} 条原录音，开始核对完整标注", flush=True)
     jobs = validate_sources(jobs, original_jsonl, translations, issues)
-    modes = assign_modes(jobs, seed, quota_unit=quota_unit)
+    modes = assign_modes(jobs, seed, quota_unit=quota_unit, insertion_percent=insertion_percent)
     rows, edits = Counter(), Counter()
     with tempfile.NamedTemporaryFile(dir=manifest.parent, delete=False, mode="w", encoding="utf-8") as stage:
         temporary = Path(stage.name)
@@ -189,6 +191,8 @@ def run(original_jsonl, translations, tts_dir, output, *, seed=SEED, workers=WOR
         temporary.unlink(missing_ok=True)
     for key in sorted(rows):
         print(f"{key[0]} {key[1]}: {rows[key]} 条新录音，{edits[key]} 个 TTS 位置")
+    for mode in ("replacement", "insertion"):
+        print(f"全语种 {mode}: {sum(n for (_, m), n in edits.items() if m == mode)} 个 TTS 位置")
     print(f"清单 {manifest}\n异常记录 {len(issues)} 条，见 {rejected}")
     return manifest
 

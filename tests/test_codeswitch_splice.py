@@ -145,20 +145,43 @@ class SpliceTests(unittest.TestCase):
             self.assertEqual(issue["sentence_index"], 1)
             self.assertIn("ambiguous", issue["reason"])
 
+    def quota_jobs(self, language, counts):
+        return [{"source_language": language, "source_audio": f"{language}_{index}.wav",
+                 "edits": [{"sentence_index": n} for n in range(1, count + 1)]}
+                for index, count in enumerate(counts)]
+
     def test_quota_counts_matching_tts_per_language_and_keeps_recordings_together(self):
-        jobs = []
-        for language, counts in [("de", [9, 1, 1, 1, 1, 1, 1, 1]), ("fr", [2, 6, 3, 5])]:
-            for index, count in enumerate(counts):
-                jobs.append({"source_language": language, "source_audio": f"{language}_{index}.wav",
-                             "edits": [{"sentence_index": n} for n in range(1, count + 1)]})
+        jobs = self.quota_jobs("de", [9, 1, 1, 1, 1, 1, 1, 1]) + self.quota_jobs("fr", [2, 6, 3, 5])
         modes = assign_modes(jobs, seed=42)
         self.assertEqual(modes, assign_modes(list(reversed(jobs)), seed=42))
         self.assertEqual(set(modes), {job["source_audio"] for job in jobs})
         self.assertEqual(set(modes.values()), {"insertion", "replacement"})
-        for language in ("de", "fr"):
+        # The German recording with nine edits makes an exact 8/8 split impossible.
+        for language, expected_distance in [("de", 1), ("fr", 0)]:
             inserted = [j for j in jobs if j["source_language"] == language
                         and modes[j["source_audio"]] == "insertion"]
-            self.assertEqual(sum(len(j["edits"]) for j in inserted), 2)
+            self.assertEqual(abs(sum(len(j["edits"]) for j in inserted) - 8), expected_distance)
+
+    def test_half_of_2000_tts_edits_for_each_of_eight_languages(self):
+        languages = ("de", "en", "es", "fr", "it", "ja", "ko", "zh")
+        jobs = [job for lang in languages for job in self.quota_jobs(lang, [3, 7] * 200)]
+        modes = assign_modes(jobs, seed=42)
+        totals = {lang: {"insertion": 0, "replacement": 0} for lang in languages}
+        for job in jobs:
+            totals[job["source_language"]][modes[job["source_audio"]]] += len(job["edits"])
+        for language in languages:
+            with self.subTest(language=language):
+                self.assertEqual(totals[language], {"insertion": 1000, "replacement": 1000})
+
+    def test_configurable_percentage_for_tts_edits_and_rows(self):
+        jobs = self.quota_jobs("de", [9] + [1] * 11)  # 20 edits across 12 recordings.
+        for percent, expected_edits, expected_rows in [(25, 5, 3), (50, 10, 6)]:
+            with self.subTest(percent=percent):
+                modes = assign_modes(jobs, seed=42, quota_unit="tts", insertion_percent=percent)
+                self.assertEqual(sum(len(job["edits"]) for job in jobs
+                                     if modes[job["source_audio"]] == "insertion"), expected_edits)
+                modes = assign_modes(jobs, seed=42, quota_unit="rows", insertion_percent=percent)
+                self.assertEqual(list(modes.values()).count("insertion"), expected_rows)
 
 
 if __name__ == "__main__":
