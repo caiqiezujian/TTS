@@ -18,15 +18,20 @@
 | PyTorch / torchaudio | 2.10.0 |
 | Transformers | 4.57.6 |
 
-完整约束见 `requirements-gpu.txt`。使用 [vLLM-Omni v0.18.0](https://github.com/vllm-project/vllm-omni/releases/tag/v0.18.0) 的 API 和 stage config 格式，不能直接换成其他版本。`scripts/setup_env.sh` 仅安装到项目 `.venv`，不修改 OmniCommit 环境。实际安装依赖保存在 `.venv/installed-lock.txt`；脚本会执行 `pip check`、CUDA 张量运算和 Qwen3-TTS API 导入检查。
+完整约束见 `requirements-gpu.txt`。使用 [vLLM-Omni v0.18.0](https://github.com/vllm-project/vllm-omni/releases/tag/v0.18.0) 的 API 和 stage config 格式，不能直接换成其他版本。`scripts/setup_env.sh` 安装到 `TTS_VENV` 指定的环境，未指定时使用项目 `.venv`。实际安装依赖保存在该环境的 `installed-lock.txt`；脚本会执行 `pip check`、CUDA 张量运算和 Qwen3-TTS API 导入检查。
 
 把整个 `TTS` 文件夹复制到 Linux 服务器，然后在该目录执行：
 
 ```bash
+export TTS_VENV=/data/yb/venvs/qwen3-tts
 bash scripts/setup_env.sh
-source .venv/bin/activate
+source "$TTS_VENV/bin/activate"
 python run.py --check-env
 ```
+
+环境统一放在 `/data/yb/venvs` 即可，不要求放在项目目录。安装脚本在目标目录不存在时创建 Python 3.12 venv，已有环境则在原位置安装固定依赖；只需首次准备或更新依赖时执行。不要把 `TTS_VENV` 指向仍被其他项目依赖的不同版本环境，否则安装会改变那个环境的包版本。
+
+后续运行只需激活已准备的环境，或执行 `TTS_VENV=/data/yb/venvs/qwen3-tts bash run.sh`。启动脚本按 `TTS_PYTHON`、`TTS_VENV/bin/python`、已激活 venv 的 `$VIRTUAL_ENV/bin/python`、项目 `.venv/bin/python` 的顺序选择解释器。安装脚本仍以 `TTS_VENV` 为准，不会仅因激活了其他环境而往其中安装。已有兼容环境时可直接运行 `python run.py --check-env`，无需重复创建。
 
 服务器需提供 Python 3.12、venv、glibc >= 2.31 和兼容安装 wheel 的 NVIDIA 驱动。检查脚本显示的 Torch CUDA build 与 CUDA 运算结果，不能仅根据系统 `nvcc` 版本判断。首次联网下载依赖/模型；模型放在本地后可直接使用本地路径进行推理。
 
@@ -59,17 +64,17 @@ voices:
 项目提供 40 个公开参考音色的下载锁定清单和重建工具：中文 AISHELL-3 20 个、英文 VCTK 0.92 20 个，每个对应不同说话人。转换后的参考 WAV 保存在本地，Git 中包含来源、文字稿与下载程序。使用方法见 [voices/README.md](voices/README.md)：
 
 ```bash
-python3 -m venv .venv-voices
-.venv-voices/bin/python -m pip install -r requirements-voices.txt
-.venv-voices/bin/python scripts/download_public_voices.py
-.venv-voices/bin/python scripts/download_public_voices.py --verify-only
-.venv-voices/bin/python run.py --config configs/public_voices_smoke.yaml --dry-run
+python3 -m venv /data/yb/venvs/tts-voices
+/data/yb/venvs/tts-voices/bin/python -m pip install -r requirements-voices.txt
+/data/yb/venvs/tts-voices/bin/python scripts/download_public_voices.py
+/data/yb/venvs/tts-voices/bin/python scripts/download_public_voices.py --verify-only
+/data/yb/venvs/tts-voices/bin/python run.py --config configs/public_voices_smoke.yaml --dry-run
 ```
 
 准备环境只负责下载、转换和预检；真实 GPU 试合成使用推理环境：
 
 ```bash
-.venv/bin/python run.py --config configs/public_voices_smoke.yaml
+/data/yb/venvs/qwen3-tts/bin/python run.py --config configs/public_voices_smoke.yaml
 ```
 
 这个独立配置只朗读两条中英文示例，默认单卡。正式大批量任务继续使用根目录 `config.yaml`，填写自己的 `input.path`。
