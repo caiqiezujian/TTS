@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+.pytest_cache/
+*.pyc
+cache/
+outputs/
+data/input.jsonl
+voices/**/*.wav
+voices/**/*.mp3
+voices/**/*.flac
+voices/**/*.ogg

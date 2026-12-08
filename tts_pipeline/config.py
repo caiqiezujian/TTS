@@ -1,0 +1,51 @@
+from __future__ import annotations
+
+import copy
+from pathlib import Path
+
+import yaml
+
+
+def load_config(path):
+    path = Path(path).resolve(strict=True)
+    with path.open(encoding="utf-8-sig") as handle:
+        config = yaml.safe_load(handle)
+    if not isinstance(config, dict):
+        raise ValueError("Config must be a YAML mapping")
+    config = copy.deepcopy(config)
+    for section in ("model", "input", "voices", "text", "engine", "generation", "runtime", "output"):
+        if not isinstance(config.get(section), dict):
+            raise ValueError(f"Missing configuration section: {section}")
+    for section, key in (("input", "path"), ("voices", "root"), ("voices", "manifest"),
+                         ("voices", "cache_dir"), ("engine", "stage_config"), ("output", "dir")):
+        value = config[section].get(key)
+        if value:
+            resolved = Path(value).expanduser()
+            config[section][key] = str((path.parent / resolved).resolve())
+    model = str(config["model"]["path"])
+    if model.startswith((".", "/", "~")) or Path(model).is_absolute():
+        config["model"]["path"] = str((path.parent / Path(model).expanduser()).resolve())
+    config["_config_path"] = str(path)
+    validate_config(config)
+    return config
+
+
+def validate_config(config):
+    gpus = config["runtime"]["gpus"]
+    if not isinstance(gpus, list) or not gpus or len(set(map(str, gpus))) != len(gpus):
+        raise ValueError("runtime.gpus must be a nonempty list of distinct GPU IDs")
+    if any(not str(gpu).isdigit() for gpu in gpus):
+        raise ValueError("runtime.gpus must contain nonnegative GPU indices")
+    for section, key in (("engine", "batch_size"), ("engine", "init_timeout"),
+                         ("generation", "max_new_tokens"), ("runtime", "cpu_threads_per_worker"),
+                         ("runtime", "writer_threads_per_worker"), ("runtime", "batch_timeout"),
+                         ("runtime", "merge_threads"), ("text", "max_chars_zh"), ("text", "max_chars_en")):
+        value = config[section][key]
+        if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+            raise ValueError(f"{section}.{key} must be a positive integer")
+    if not isinstance(config["runtime"]["max_retries"], int) or config["runtime"]["max_retries"] < 0:
+        raise ValueError("runtime.max_retries must be nonnegative")
+    if config["output"]["gap_ms"] < 0:
+        raise ValueError("output.gap_ms must be nonnegative")
+    if not config["output"].get("dir"):
+        raise ValueError("output.dir is required")

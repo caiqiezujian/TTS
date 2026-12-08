@@ -1,0 +1,73 @@
+# vLLM-Omni v0.18.0 stage schema, based on its official
+# qwen3_tts_no_async_chunk.yaml. One complete pipeline per visible GPU.
+# Talker final output is exposed so the client can detect length truncation.
+async_chunk: false
+stage_args:
+  - stage_id: 0
+    stage_type: llm
+    is_comprehension: true
+    runtime:
+      devices: "0"
+    engine_args:
+      model_stage: qwen3_tts
+      model_arch: Qwen3TTSTalkerForConditionalGeneration
+      worker_type: ar
+      scheduler_cls: vllm_omni.core.sched.omni_ar_scheduler.OmniARScheduler
+      max_num_seqs: 16
+      dtype: bfloat16
+      enforce_eager: false
+      trust_remote_code: true
+      async_scheduling: false
+      enable_prefix_caching: false
+      engine_output_type: latent
+      gpu_memory_utilization: 0.50
+      distributed_executor_backend: mp
+      max_num_batched_tokens: 4096
+      max_model_len: 4096
+    final_output: true
+    final_output_type: latent
+    default_sampling_params:
+      temperature: 0.9
+      top_p: 1.0
+      top_k: 50
+      max_tokens: 2048
+      seed: 42
+      detokenize: false
+      repetition_penalty: 1.05
+      stop_token_ids: [2150]
+  - stage_id: 1
+    stage_type: llm
+    runtime:
+      devices: "0"
+    engine_args:
+      model_stage: code2wav
+      model_arch: Qwen3TTSCode2Wav
+      worker_type: generation
+      scheduler_cls: vllm_omni.core.sched.omni_generation_scheduler.OmniGenerationScheduler
+      max_num_seqs: 1
+      enforce_eager: true
+      trust_remote_code: true
+      async_scheduling: false
+      enable_prefix_caching: false
+      engine_output_type: audio
+      gpu_memory_utilization: 0.25
+      distributed_executor_backend: mp
+      # Full utterance decoder consumes 16 tokens per audio frame, including
+      # reference context. The adapter reserves reference frames from this
+      # limit; reaching the resulting generation cap is flagged as truncated.
+      max_num_batched_tokens: 32768
+      max_model_len: 32768
+    engine_input_source: [0]
+    custom_process_input_func: vllm_omni.model_executor.stage_input_processors.qwen3_tts.talker2code2wav
+    final_output: true
+    final_output_type: audio
+    tts_args:
+      max_instructions_length: 500
+    default_sampling_params:
+      temperature: 0.0
+      top_p: 1.0
+      top_k: -1
+      max_tokens: 65536
+      seed: 42
+      detokenize: true
+      repetition_penalty: 1.0

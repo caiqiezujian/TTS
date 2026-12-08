@@ -1,0 +1,2 @@
+{"id":"zh_0001","text":"今天我们讨论如何高效地生成中文语音。系统会为这条文本选择一个参考音色。","language":"Chinese"}
+{"id":"en_0001","text":"This is an English speech generation example. Each text keeps the same voice across all of its segments.","language":"English"}

@@ -1,0 +1,49 @@
+# 路径相对于本 config 文件；复制到 Linux 后修改 input/voices/model 即可。
+model:
+  path: Qwen/Qwen3-TTS-12Hz-0.6B-Base
+  revision: null
+
+input:
+  path: ./data/input.jsonl
+  format: auto                  # auto/jsonl/csv/txt；目录中每个 txt 为一条
+  language: auto               # Chinese/English/auto
+
+voices:
+  root: ./voices               # zh/、en/、common/；wav/flac/mp3/ogg + 可选同名 txt
+  manifest: null               # 可选音色 JSONL，具体格式见 README
+  mode: x_vector_only          # 速度优先：缓存声纹；auto/icl 可启用参考转写上下文
+  match_language: true
+  cache_dir: ./cache/voices
+
+text:
+  max_chars_zh: 180
+  max_chars_en: 600
+
+engine:
+  stage_config: ./configs/deploy.yaml
+  dtype: bfloat16
+  batch_size: 16                # 单卡并发上限，8卡共最多128个生成请求
+  enforce_eager: false          # 保留 CUDA Graph
+  init_timeout: 900             # 秒；首次编译/加载慢时可加大
+
+generation:
+  seed: 42
+  temperature: 0.9
+  top_p: 1.0
+  top_k: 50
+  repetition_penalty: 1.05
+  max_new_tokens: 2048          # 音频 token 上限；截断不会标记成功
+
+runtime:
+  gpus: [0, 1, 2, 3, 4, 5, 6, 7]
+  cpu_threads_per_worker: 4
+  writer_threads_per_worker: 2
+  merge_threads: 4
+  batch_timeout: 900
+  max_retries: 2
+  retry_failed: true
+  progress_seconds: 10
+
+output:
+  dir: ./outputs/run001
+  gap_ms: 120                   # 同一原文的分段音频之间加入短停顿

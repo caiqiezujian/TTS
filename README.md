@@ -1,0 +1,196 @@
+# Qwen3-TTS 八卡离线批量生成
+
+面向 **Linux + 8 × A800 80GB** 的第一版中英文语音生成流水线。默认 `Qwen/Qwen3-TTS-12Hz-0.6B-Base`，从参考录音库为每条原始文本选择一个固定音色。主要参数集中在 `config.yaml`。
+
+每张卡启动一个长期驻留的完整推理实例；每个实例通过 vLLM-Omni 的 `AsyncOmni` 提交多个独立请求，由引擎调度批处理。主进程按文本长度组批，空闲卡领取下一批。音频在 GPU 所在进程交给有界写盘线程，不通过多进程队列传输大波形。默认每卡 16 路生成请求、2 个写盘线程、4 个 CPU 数学库线程。
+
+当前机器只完成了 CPU 调度测试和固定版本源码契约核对。**真实模型兼容性、音质和 A800 吞吐需要在目标 Linux GPU 机器执行下面的冒烟测试与压测。这里没有把模拟测试当成 GPU 实测，也不承诺八卡线性加速。**
+
+## 1. 环境与 OmniCommit 的关系
+
+核对的现有代码是 `D:\ICLR\OmniCommit`：主推理后端固定 vLLM 0.11.1；Fourth Web 接受 0.11.1+cu129；Fourth 文档另外记录 GSPO 环境 0.19.1。这里沿用其 spawn 进程隔离、明确的完成检查和版本日志；TTS 使用独立环境，以匹配 Qwen3-TTS 的模型支持。
+
+| 组件 | 本版固定版本 |
+| --- | --- |
+| Python | 3.12 |
+| vLLM | 0.18.0 |
+| vLLM-Omni | 0.18.0 |
+| PyTorch / torchaudio | 2.10.0 |
+| Transformers | 4.57.6 |
+
+完整约束见 `requirements-gpu.txt`。使用 [vLLM-Omni v0.18.0](https://github.com/vllm-project/vllm-omni/releases/tag/v0.18.0) 的 API 和 stage config 格式，不能直接换成其他版本。`scripts/setup_env.sh` 仅安装到项目 `.venv`，不修改 OmniCommit 环境。实际安装依赖保存在 `.venv/installed-lock.txt`；脚本会执行 `pip check`、CUDA 张量运算和 Qwen3-TTS API 导入检查。
+
+把整个 `TTS` 文件夹复制到 Linux 服务器，然后在该目录执行：
+
+```bash
+bash scripts/setup_env.sh
+source .venv/bin/activate
+python run.py --check-env
+```
+
+服务器需提供 Python 3.12、venv、glibc >= 2.31 和兼容安装 wheel 的 NVIDIA 驱动。检查脚本显示的 Torch CUDA build 与 CUDA 运算结果，不能仅根据系统 `nvcc` 版本判断。首次联网下载依赖/模型；模型放在本地后可直接使用本地路径进行推理。
+
+## 2. 修改主配置
+
+`config.yaml` 中通常先修改三处：
+
+```yaml
+model:
+  path: /data/models/Qwen3-TTS-12Hz-0.6B-Base
+  revision: null
+input:
+  path: /data/tts/input.jsonl
+  format: auto
+  language: auto
+voices:
+  root: /data/tts/voices
+  manifest: null
+  mode: x_vector_only
+  match_language: true
+  cache_dir: ./cache/voices
+```
+
+以上是对应字段示例；其他段落保留原配置。模型也可以填 Hugging Face ID，父进程会先下载一次，再把本地目录交给八个 GPU 实例。需要 1.7B 时把 `model.path` 改为对应 `1.7B-Base`，并使用新的 `output.dir`。已有本地模型目录须含 `config.json`、safetensors 权重和 `speech_tokenizer/`。
+
+所有配置文件中的相对路径以 **config 文件所在目录** 为基准。CLI 的 `--output-dir` 相对当前 shell 目录。`configs/deploy.yaml` 是固定版本的底层引擎配置，正常使用无需编辑。
+
+## 3. 文本与参考音色
+
+推荐 JSONL，一行一条原始文本：
+
+```json
+{"id":"zh_0001","text":"这里是需要生成语音的中文文本。","language":"Chinese"}
+{"id":"en_0001","text":"This is the English text to synthesize.","language":"English"}
+```
+
+示例文件是 `data/input.example.jsonl`。正式输入 ID 必须唯一；长文本会自动拆段，每条记录最终仍输出一个 WAV。可增加 `"voice_id":"zh/alice"` 显式指定音色。`language` 支持 `Chinese`/`English`、`zh`/`en`；未指定时，有汉字默认中文，否则英文，混合语言任务建议显式指定。
+
+也支持：
+
+- CSV：至少 `text` 列，可带 `id,language,voice_id`。
+- 单个 TXT：每个非空行是一条记录。
+- TXT 目录：递归读取，每个 `.txt` 文件是一条记录。
+
+建议使用显式 ID 的 JSONL，方便更改数据顺序后保持音色分配稳定。文件名使用内部安全哈希，原始 ID 保留在输出清单 `source_id` 中。
+
+音色目录示例：
+
+```text
+voices/
+  zh/
+    alice.wav
+    alice.txt
+    bob.wav
+  en/
+    clara.wav
+    clara.txt
+  common/
+    shared.wav
+```
+
+支持 WAV、FLAC、MP3、OGG，推荐干净的单人短录音，通常约 3–15 秒，避免音乐、多说话人和长段静音。同名 `.txt` 应准确记录录音实际说出的内容。目录对应的音色 ID 分别是 `zh/alice`、`zh/bob`、`en/clara`、`common/shared`。
+
+- 默认 `voices.mode: x_vector_only`：速度优先，只使用预先缓存的说话人向量；无需文字稿或额外 ASR，但完整音色克隆质量可能低于 ICL。
+- `voices.mode: auto`：有对应文字稿时用 ICL 克隆；没有时用 `x_vector_only`。
+- `voices.mode: icl`：所有参考音色必须有准确文字稿，缺失直接报错。
+- 默认中文只从 `zh/` 与 `common/` 选，英文只从 `en/` 与 `common/` 选。其他目录名和直接放在库根目录的录音按 Common 处理。
+- 随机选择由种子和原始文本 ID 决定，分段、重试、换卡、调整并发不会换声音。固定种子不代表不同 GPU/批处理配置下波形逐位完全相同。
+
+高级音色清单：将 `voices.manifest` 指向 JSONL，行格式如下。相对音频路径以 `voices.root` 为基准；没有 root 时以 manifest 目录为基准。
+
+```json
+{"id":"alice","audio":"zh/alice.wav","text":"参考录音的准确文字。","language":"Chinese","mode":"icl"}
+{"id":"bob","audio":"en/bob.wav","language":"English","mode":"x_vector_only"}
+```
+
+参考录音特征缓存为无 pickle 的 `.npz`，跨 GPU 共享文件锁和原子写入；重复使用时不再提取声纹。更换音频、转写、模型或克隆模式会使用不同缓存。
+
+本版固定引擎的 ICL 输入协议存在嵌套 Tensor 序列化限制，因此 ICL 参考 codec 缓存用于准确估算上下文长度，推理引擎仍会对参考音频进行逐请求编码；已读取的音频在进程内复用。默认 `x_vector_only` 路径不需要这一步。追求最大吞吐先使用默认模式，确实需要参考转写上下文时再切换 ICL 并重新测速。
+
+## 4. 检查、冒烟测试与八卡运行
+
+先检查输入、音色映射和切分数量，不加载模型、不写结果目录：
+
+```bash
+bash run.sh --dry-run
+```
+
+首次在真实 GPU 上先生成 8 条样本，并试听对应音频：
+
+```bash
+python scripts/benchmark.py --samples 8 --batches 2 --gpus 0
+```
+
+生成结果和日志位于 `outputs/benchmarks/<时间>/`。确认音色、发音、全文完整性后，运行整个输入：
+
+```bash
+bash run.sh
+```
+
+覆盖 GPU 和并发：
+
+```bash
+bash run.sh --gpus 0,1,2,3,4,5,6,7 --batch-size 16
+```
+
+GPU ID 是进程设置 `CUDA_VISIBLE_DEVICES` 时使用的设备编号，按服务器实际可用设备配置；每个子进程内部只看到 `cuda:0`。参考库与模型建议位于本地 SSD，输出也优先本地 SSD。多机时可按不同输入分片分别启动，每个分片使用独立输出目录；本版调度器管理一台主机上的 GPU。
+
+## 5. 实际测速
+
+先用代表性的中英文样本在单卡上比较并发，再测八卡扩展：
+
+```bash
+python scripts/benchmark.py --samples 128 --gpus 0 --batches 4,8,16,32
+python scripts/benchmark.py --samples 1024 --gpus 0,1,2,3,4,5,6,7 --batches 8,16,32
+```
+
+每档配置使用相同文本和音色映射、独立结果目录，不会把断点跳过误当成加速。结果写入 `results.json`，每档完整日志单独保存。压测会真实生成音频，因此样本数与轮数会消耗相应 GPU 时间。建议样本数至少为“GPU 数 × 每卡并发”的数倍；特别长的原文按切分后的段数计算。
+
+`summary.json` 的速度口径：
+
+- `audio_seconds_per_wall_second`：本次成功新生成音频秒数 / 流水线执行秒数，包含 GPU 加载、生成和合并，反映整批完成效率；不包含此前的输入预检和模型下载。
+- `generation_audio_seconds_per_second`：第一次派发至最后一次结果写盘期间的吞吐，不包含先前的启动等待；它仍可能包含其他卡的启动等待、重试与预热，**不是严格的稳定态内核基准**。
+- `startup_seconds`：开始启动工作进程到第一次派发。
+- 单位 `audio-s/s`：例如测得 20 才表示实际每墙钟秒完成 20 秒音频；此处没有给出本硬件的预设成绩。
+
+默认 0.6B、16 并发是起始配置。并发增大可能受 codec 解码、长序列或显存限制；发生批次异常后会逐条重试，日志会记录，压测时也应查看是否频繁重试。仅有“最终成功”不代表该并发档位性能好。
+
+本版采用非流式阶段传递，优先整批吞吐，Talker 保留 CUDA Graph；Base 的文本条件模式与阶段是否分块是不同设置。固定版本的 Code2Wav 沿用官方 `max_num_seqs: 1` 配置，其内部解码路径与 Talker 的请求并发不是同一参数。未经验证不要只把解码阶段的并发机械改到 16。
+
+## 6. 输出与续跑
+
+```text
+outputs/run001/
+  audio/                  # 每条原始文本对应的完整 WAV
+  segments/               # 可恢复的段落 WAV
+  manifest.jsonl          # 原ID、文本、音色、音频路径、时长、成功/失败
+  state.sqlite3           # 主进程管理的持久化任务状态
+  failures.json           # 失败的段落、尝试次数、错误
+  summary.json            # 完成数和本次实测速率
+  plan.json               # 文本切分、任务ID和音色分配
+  voices.json
+  config.resolved.json    # 实际配置、依赖版本、解析后的模型身份
+```
+
+停止后直接再次执行同一命令即可续跑。成功段落会验证 WAV 头、帧数、采样率和文件大小；缺失或损坏则重新生成。检查不会对全部输出音频执行全文件哈希或 ASR。`segments/` 用于恢复，请保留。
+
+音色内容、模型、生成参数、文本或分段设置改变时，会拒绝复用同一个结果目录，防止把不同任务结果混在一起；使用新的 `output.dir`。GPU 数、batch、线程数可调整后继续。模型 Hub 快照及本地权重元数据纳入续跑身份；本地权重如果被刻意以相同尺寸、相同修改时间替换，不在元数据检查覆盖范围。
+
+参考音色固定、重试保留同一采样种子。达到 token 上限的截断、异常终止、NaN、空波形或全静音不会计为成功；任务全部成功时退出码 0，存在失败时退出码 1。EOS 完成检查不等于逐字语义正确，重要数据仍应抽样试听或另行做 ASR 完整性检查。
+
+## 7. 本地代码检查
+
+CPU 测试无需 vLLM 或模型权重：
+
+```bash
+python -m pip install -r requirements-dev.txt
+python -m pytest tests -q
+```
+
+测试后端只在 `tests/` 内通过明确注入使用。生产配置没有假音频模式或静默切换后端。
+
+官方源码依据：
+
+- [Qwen3-TTS 音色克隆](https://github.com/QwenLM/Qwen3-TTS#voice-clone)
+- [v0.18.0 Qwen3-TTS 离线示例](https://github.com/vllm-project/vllm-omni/blob/v0.18.0/examples/offline_inference/qwen3_tts/end2end.py)
+- [v0.18.0 非异步分块配置](https://github.com/vllm-project/vllm-omni/blob/v0.18.0/vllm_omni/model_executor/stage_configs/qwen3_tts_no_async_chunk.yaml)

@@ -1,0 +1,4 @@
+# CPU-side orchestration, input checks, WAV I/O, and tests. No CUDA packages here.
+PyYAML>=6.0.2,<7
+numpy>=1.26.4,<3
+soundfile>=0.13.1,<0.14
