@@ -46,7 +46,17 @@ def workspace(tmp_path):
         write_audio(voices / category / "short.wav", 16000, 0.08)
     config = yaml.safe_load((PROJECT / "add_back/config.yaml").read_text(encoding="utf-8"))
     config["input"]["dir"] = "source audio"
+    # Keep these integration tests as regression coverage for the categorized
+    # MUSAN configuration accepted before the arbitrary-folder interface.
+    config["input"]["exclude_dirs"] = ["segments"]
     config["background"]["root"] = "musan"
+    config["background"].pop("snr_db", None)
+    config["background"].pop("layout", None)  # Legacy YAML infers MUSAN layout.
+    config["background"].pop("short_audio", None)  # Legacy short audio repeats.
+    config["background"]["categories"] = {
+        "noise": {"weight": 1.0, "mode": "background", "snr_db": [25, 30],
+                  "snr_mode": "uniform", "count": [1]},
+    }
     config["output"]["dir"] = "mixed audio"
     config["runtime"].update(workers=2, progress_every=1)
     config_path = tmp_path / "config.yaml"

@@ -1,38 +1,23 @@
-# 可选高级配置；默认 python3 add_back/run.py 直接使用 run.py 内的常量。
+# 默认入口：python3 add_back/run.py --config add_back/config.yaml
+# 所有相对路径都相对于本 YAML 所在目录。服务器上建议填写绝对路径。
 input:
-  dir: /data/data_process/yb/multilingual_asr/data/TTS-translations
+  dir: /data/data_process/yb/multilingual_asr/data/TTS-translations  # 原音频文件夹
   recursive: true
-  extensions: [.wav, .flac, .ogg, .mp3]
-  exclude_dirs: [segments]  # 跳过 TTS 的中间片段；普通文件夹可改成 []
+  extensions: [.wav, .flac, .ogg, .oga, .mp3, .opus, .aif, .aiff, .aifc, .au, .snd, .caf, .w64, .rf64]
+  exclude_dirs: []            # 默认处理所有普通子目录；排除 TTS 中间片段时填 [segments]
 
 background:
-  root: ./backgrounds          # 随代码提供的小型 noise 素材库；扩展时可指向完整 MUSAN
-  max_peak_ratio: 0.25         # 背景总峰值最多为原人声峰值的25%；必要时进一步降低背景
-  categories:
-    noise:
-      weight: 1.0
-      mode: background
-      snr_db: [25, 30]         # SNR 越大，背景越轻；在此区间均匀随机
-      snr_mode: uniform
-      count: [1]
-    music:
-      weight: 0.0             # 改为正数启用；MUSAN music 不保证全部没有歌词
-      mode: background
-      snr_db: [25, 30]
-      snr_mode: uniform
-      count: [1]
-    speech:
-      weight: 0.0             # 默认不叠加其他人的讲话
-      mode: background
-      snr_db: [25, 30]         # 每层各自的 SNR；多层叠加后总背景会更大
-      snr_mode: uniform
-      count: [3, 4, 5, 6, 7]
+  root: ./backgrounds        # 噪音/背景素材目录；替换为你自己的文件夹即可
+  layout: recursive          # 递归收集所有层级的音频，不要求 noise/music/speech 分类
+  short_audio: concatenate   # 短素材随机连续拼接，直到铺满原音频；repeat 则循环同一条
+  snr_db: [25, 30]           # 背景音强度：越大越轻；固定值可填 28 或 [28, 28]
+  max_peak_ratio: 0.25       # 背景峰值最多为原音频全段峰值的 25%；null 关闭额外限制
 
 seed: 42
 runtime:
-  workers: 8                  # CPU 进程数，无需 GPU
+  workers: 8                 # CPU 并行进程数，无需 GPU
   progress_every: 100
 output:
-  dir: /data/data_process/yb/multilingual_asr/data/TTS-translations-bg
-  peak: 0.98                  # 必要时整体衰减，防止削波；不会自动放大音频
-  resume: true
+  dir: /data/data_process/yb/multilingual_asr/data/TTS-translations-bg  # 生成音频文件夹
+  peak: 0.98                 # 必要时整体衰减以避免削波，不自动放大
+  resume: true               # 相同配置重新运行时跳过校验通过的已完成文件

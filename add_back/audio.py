@@ -24,7 +24,7 @@ def initialize(config, pools):
     _CONFIG, _POOLS = config, pools
 
 
-def _read_background(identity, rate, frames, rng, continuous):
+def _read_background(identity, rate, frames, rng, continuous, repeat=True):
     unchanged(identity)
     offset = 0
     read_frames = identity["frames"]
@@ -42,12 +42,40 @@ def _read_background(identity, rate, frames, rng, continuous):
         divisor = math.gcd(identity["sample_rate"], rate)
         raw = resample_poly(raw, rate // divisor, identity["sample_rate"] // divisor).astype(np.float32)
     repeats = 1
-    if continuous:
+    if continuous and repeat:
         repeats = math.ceil(frames / len(raw))
         raw = np.tile(raw, repeats)[:frames]
+    elif continuous:
+        raw = raw[:frames]
     return raw, {"source": identity["path"], "source_offset_frames": offset,
                  "source_sample_rate": identity["sample_rate"], "source_frames_read": read_frames,
                  "repeats": repeats}
+
+
+def _concatenate_background(pool, first_index, rate, frames, rng):
+    """Fill one continuous track with random clips, retaining their exact spans.
+
+    Each read is bounded by the remaining output duration. Only one destination
+    buffer and the current decoded/resampled clip are held in memory. SNR is
+    applied to the completed track by the caller, not independently per clip.
+    """
+    track = np.empty(frames, dtype=np.float32)
+    segments = []
+    position, index = 0, first_index
+    while position < frames:
+        raw, metadata = _read_background(pool[index], rate, frames - position, rng,
+                                         continuous=True, repeat=False)
+        count = len(raw)
+        track[position:position + count] = raw
+        segments.append({**metadata, "output_start_frame": position, "output_frames": count})
+        position += count
+        if position < frames and len(pool) > 1:
+            # Uniform among every other clip, without rebuilding a large pool.
+            candidate = rng.randrange(len(pool) - 1)
+            index = candidate + (candidate >= index)
+    return track, {**{key: value for key, value in segments[0].items()
+                      if key not in {"output_start_frame", "output_frames"}},
+                   "strategy": "concatenate", "segments": segments}
 
 
 def _snr(settings, rng):
@@ -88,8 +116,14 @@ def process_record(record):
         noises, descriptions = [], []
 
         def append_noise(start, continuous):
-            identity = rng.choice(pools[category])
-            raw, metadata = _read_background(identity, rate, len(clean), rng, continuous)
+            pool = pools[category]
+            index = rng.randrange(len(pool))
+            identity = pool[index]
+            if continuous and config["background"].get("short_audio", "repeat") == "concatenate":
+                raw, metadata = _concatenate_background(pool, index, rate, len(clean), rng)
+            else:
+                raw, metadata = _read_background(identity, rate, len(clean), rng, continuous)
+                metadata["strategy"] = "repeat" if continuous else "event"
             snr = float(_snr(settings, rng))
             noises.append({"audio": raw, "snr_db": snr, "start_seconds": start, "source": identity["path"]})
             descriptions.append({**metadata, "snr_db": snr, "start_seconds": start})

@@ -12,8 +12,9 @@ import soundfile as sf
 import yaml
 
 
-VERSION = 1
-AUDIO_EXTENSIONS = {".wav", ".flac", ".ogg", ".mp3"}
+VERSION = 2
+AUDIO_EXTENSIONS = {".wav", ".flac", ".ogg", ".oga", ".mp3", ".opus",
+                    ".aif", ".aiff", ".aifc", ".au", ".snd", ".caf", ".w64", ".rf64"}
 
 
 def digest(value):
@@ -48,7 +49,7 @@ def validate(config):
     extensions = config["input"].get("extensions")
     if (not isinstance(extensions, list) or not extensions
             or any(not isinstance(x, str) or x.lower() not in AUDIO_EXTENSIONS for x in extensions)):
-        raise ValueError("input.extensions must contain .wav, .flac, .ogg, or .mp3")
+        raise ValueError("input.extensions must contain supported extensions: " + ", ".join(sorted(AUDIO_EXTENSIONS)))
     excluded = config["input"].get("exclude_dirs")
     if (not isinstance(excluded, list)
             or any(not isinstance(x, str) or not x or any(c in x for c in '/\\') for x in excluded)):
@@ -59,6 +60,11 @@ def validate(config):
     ratio = config["background"].get("max_peak_ratio")
     if ratio is not None and _number(ratio, "background.max_peak_ratio", 0, 1) == 0:
         raise ValueError("background.max_peak_ratio must be greater than zero, or null")
+    layout = config["background"].get("layout", "musan")
+    if layout not in {"recursive", "musan"}:
+        raise ValueError("background.layout must be recursive or musan")
+    if config["background"].get("short_audio", "repeat") not in {"concatenate", "repeat"}:
+        raise ValueError("background.short_audio must be concatenate or repeat")
     categories = config["background"].get("categories")
     if not isinstance(categories, dict) or not categories:
         raise ValueError("background.categories must configure noise, music, and/or speech")
@@ -89,6 +95,40 @@ def validate(config):
             _number(value.get("interval_seconds"), f"{prefix}.interval_seconds", 0)
     if not enabled:
         raise ValueError("At least one background category must have a positive weight")
+    if layout == "recursive" and (set(categories) != {"noise"}
+                                  or categories["noise"]["mode"] != "background"
+                                  or categories["noise"]["count"] != [1]):
+        raise ValueError("Recursive background folders use one continuous track; use background.snr_db "
+                         "without categories, or layout: musan for category recipes")
+
+
+def normalize_config(config):
+    """Expand the simple folder settings while retaining explicit MUSAN recipes."""
+    background = config.get("background")
+    if not isinstance(background, dict):
+        return config  # validate() supplies the missing-section error.
+    if "categories" in background:
+        background.setdefault("layout", "musan")
+        background.setdefault("short_audio", "repeat")
+        if "snr_db" in background:
+            raise ValueError("Configure either background.snr_db or background.categories, not both")
+    else:
+        background.setdefault("layout", "recursive")
+        background.setdefault("short_audio", "concatenate")
+        snrs = background.pop("snr_db", None)
+        if isinstance(snrs, (int, float)) and not isinstance(snrs, bool):
+            snrs = [snrs, snrs]
+        if not isinstance(snrs, list) or len(snrs) != 2:
+            raise ValueError("background.snr_db must be a number or [minimum, maximum]")
+        for snr in snrs:
+            _number(snr, "background.snr_db", -60, 120)
+        if snrs[0] > snrs[1]:
+            raise ValueError("background.snr_db minimum must not exceed maximum")
+        if background["layout"] != "recursive":
+            raise ValueError("background.layout: musan requires background.categories")
+        background["categories"] = {"noise": {"weight": 1.0, "mode": "background", "snr_db": snrs,
+                                               "snr_mode": "uniform", "count": [1]}}
+    return config
 
 
 def load_config(path):
@@ -96,6 +136,7 @@ def load_config(path):
     config = yaml.safe_load(path.read_text(encoding="utf-8-sig"))
     if not isinstance(config, dict):
         raise ValueError("Configuration must be a YAML mapping")
+    normalize_config(config)
     validate(config)
     for section, field in (("input", "dir"), ("background", "root"), ("output", "dir")):
         config[section][field] = str((path.parent / Path(config[section][field]).expanduser()).resolve())
@@ -106,14 +147,14 @@ def _overlap(first, second):
     return first == second or first in second.parents or second in first.parents
 
 
-def _files(root, extensions, recursive=True, excluded=()):
+def _files(root, extensions, recursive=True, excluded=(), include_hidden=False):
     excluded = {name.casefold() for name in excluded}
     for parent, dirs, files in os.walk(root, followlinks=False):
-        dirs[:] = sorted(name for name in dirs if recursive and not name.startswith(".")
+        dirs[:] = sorted(name for name in dirs if recursive and (include_hidden or not name.startswith("."))
                          and name.casefold() not in excluded and not (Path(parent) / name).is_symlink())
         for name in sorted(files):
             path = Path(parent) / name
-            if name.startswith(".") or path.suffix.lower() not in extensions:
+            if (not include_hidden and name.startswith(".")) or path.suffix.lower() not in extensions:
                 continue
             resolved = path.resolve()
             if root not in resolved.parents:
@@ -147,7 +188,7 @@ def prepare(config):
     output = Path(config["output"]["dir"]).resolve()
     for name, path in (("input.dir", source), ("background.root", background)):
         if not path.is_dir():
-            extra = "; run add_back/download_musan.py or configure an existing MUSAN directory" if name == "background.root" else ""
+            extra = "; set background.root to your existing background audio directory" if name == "background.root" else ""
             raise ValueError(f"{name} does not exist or is not a directory: {path}{extra}")
         if _overlap(path, output):
             raise ValueError(f"output.dir must be separate from {name}, including parent/child directories")
@@ -169,15 +210,18 @@ def prepare(config):
     if not records:
         raise ValueError("No supported input audio files found (check input.extensions/exclude_dirs/recursive)")
     pools = {}
+    recursive_pool = config["background"].get("layout", "musan") == "recursive"
     for name, value in sorted(config["background"]["categories"].items()):
         if value["weight"] <= 0:
             continue
-        folder = background / name
+        folder = background if recursive_pool else background / name
         if not folder.is_dir():
             raise ValueError(f"Enabled background category is missing: {folder}")
-        pools[name] = [audio_identity(path) for path in _files(folder, AUDIO_EXTENSIONS)]
+        pools[name] = [audio_identity(path) for path in _files(folder, AUDIO_EXTENSIONS,
+                                                             include_hidden=recursive_pool)]
         if not pools[name]:
-            raise ValueError(f"Enabled background category contains no audio: {folder}")
+            label = "Background folder" if recursive_pool else "Enabled background category"
+            raise ValueError(f"{label} contains no audio: {folder}")
     fingerprint = digest({"version": VERSION, "seed": config["seed"], "records": records,
                           "background": config["background"], "pools": pools, "peak": config["output"]["peak"]})
     return {"fingerprint": fingerprint, "records": records, "pools": pools}
