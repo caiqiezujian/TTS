@@ -4,6 +4,21 @@
 
 生成后的音频可以用独立的 [add_back 批量背景音工具](add_back/README.md) 处理：配置一个输入文件夹，按 Kaldi VoxCeleb 的 SNR 混音方式加入 MUSAN 背景，默认使用较轻的 25～30 dB SNR，CPU 多进程运行，原始音频保留。
 
+### 用逐句 TTS 拼接语种切换音频
+
+先在 `splice_codeswitch.py` 顶部填写四个路径：`ORIGINAL_JSONL` 是完整时间戳标注，`TRANSLATIONS_JSONL` 是翻译清单，`TTS_AUDIO_DIR` 是逐句 TTS 目录，`OUTPUT_AUDIO_DIR` 是新 WAV 目录。默认 TTS 目录取自项目 `config.yaml` 的输出配置。首次使用安装 CPU 依赖，然后在仓库根目录运行脚本。
+
+```bash
+python -m pip install -r codeswitch/requirements.txt
+python splice_codeswitch.py
+```
+
+同一条录音的所有匹配句一起编辑，句序取翻译 JSONL 的原始顺序，从 1 开始。切点使用原音频内的 `start_ms`、`end_ms`。每个源语种默认按匹配到原始记录和 TTS 的句数，给插入式分配约八分之一，其余用替换式。同一条录音使用一种方式。脚本顶部的 `QUOTA_UNIT = "tts"` 可改为 `"rows"` 以按原录音条数分配。并发线程数 `WORKERS` 默认为 4，随机种子 `SEED` 默认为 42。终端分别统计各语种实际生成的录音数和使用的 TTS 数。
+
+例子中的时间轴清单写入 `/data/datasets/codeswitch_wavs.splice.jsonl`，可检查的问题写入同目录的 `codeswitch_wavs.splice.issues.jsonl`。清单每行指向一个实际生成的新 WAV，`pieces` 按播放顺序记录各原声及 TTS 片段。输入和输出帧区间均为左闭右开，分别使用各自的采样率。时间轴包含静音及文件尾部。后续给某个 TTS 独立对齐时，它的本地 0 点对应该段的 `output_start_frame / sample_rate` 秒；保留的原声用原始时间减去该段的 `input_start_frame / input_sample_rate` 秒，再加同一输出偏移。计算时以帧为准，到导出时间戳时再换算为毫秒。
+
+拼接使用翻译 JSONL 的原始毫秒边界。与完整标注的细块或正文有出入时，用 `annotation_review` 在对应 TTS 段和问题清单上标出，供后续重建标注时复核。TTS 文件缺失或匹配有歧义时，保留对应原声，其他可匹配位置继续处理。替换区间彼此重叠时，该录音进入问题清单。插入式按各句结束时间依次插入。
+
 每张卡启动一个长期驻留的完整推理实例；每个实例通过 vLLM-Omni 的 `AsyncOmni` 提交多个独立请求，由引擎调度批处理。主进程按文本长度组批，空闲卡领取下一批。音频在 GPU 所在进程交给有界写盘线程，不通过多进程队列传输大波形。默认每卡 16 路生成请求、2 个写盘线程、4 个 CPU 数学库线程。
 
 当前机器只完成了 CPU 调度测试和固定版本源码契约核对。**真实模型兼容性、音质和 A800 吞吐需要在目标 Linux GPU 机器执行下面的冒烟测试与压测。这里没有把模拟测试当成 GPU 实测，也不承诺八卡线性加速。**
