@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import copy
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import yaml
 
@@ -49,3 +49,12 @@ def validate_config(config):
         raise ValueError("output.gap_ms must be nonnegative")
     if not config["output"].get("dir"):
         raise ValueError("output.dir is required")
+    naming = config["output"].get("naming", "auto")
+    if not isinstance(naming, str) or naming not in {"auto", "hash", "source_sentence"}:
+        raise ValueError("output.naming must be auto, hash, or source_sentence")
+    subdir = config["output"].get("audio_subdir", "audio")
+    if (not isinstance(subdir, str) or "\\" in subdir or ":" in subdir
+            or PurePosixPath(subdir).is_absolute() or ".." in PurePosixPath(subdir).parts):
+        raise ValueError("output.audio_subdir must be a safe relative directory or an empty string")
+    if PurePosixPath(subdir).parts and PurePosixPath(subdir).parts[0].casefold() == "segments":
+        raise ValueError("output.audio_subdir cannot use the reserved segments directory")

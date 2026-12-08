@@ -51,6 +51,8 @@ def main():
                                      "language": record["language"], "voice_id": record["voice_id"]}, ensure_ascii=False) + "\n")
     config["input"]["path"] = str(samples)
     config["input"]["format"] = "jsonl"
+    # Benchmark samples are normalized flat text rows, even for translation input.
+    config["output"]["naming"] = "hash"
     config["runtime"]["gpus"] = [int(item) for item in args.gpus.split(",")]
     results = []
     for batch_size in batches:

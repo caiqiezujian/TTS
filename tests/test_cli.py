@@ -143,6 +143,29 @@ class CLITests(unittest.TestCase):
         self.assertIn("distinct GPU IDs", process.stderr)
         self.assert_no_model_or_output_side_effects()
 
+    def test_translated_sentences_preview_named_outputs_without_gpu(self):
+        source = "/remote/de/5kXrj4PuriE_237.51_266.46.wav"
+        row = {"audio": source, "translation_lang": "zh", "sentences": [
+            {"text": "German source.", "languages": ["de"], "text_translated": "这是一句中文译文。"},
+            {"text": "More German.", "languages": ["de"], "text_translated": "这是第二句中文译文。"},
+        ]}
+        (self.root / "data/input.jsonl").write_text(json.dumps(row, ensure_ascii=False) + "\n", encoding="utf-8")
+        self.config["output"].update({"naming": "auto", "audio_subdir": ""})
+        self.write_config()
+        process = self.run_cli("--dry-run")
+        self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
+        report = json.loads(process.stdout)
+        self.assertEqual((report["records"], report["segments"]), (2, 2))
+        self.assertEqual([Path(x["audio"]).name for x in report["output_examples"]], [
+            "5kXrj4PuriE_237.51_266.46_text1.wav", "5kXrj4PuriE_237.51_266.46_text2.wav"])
+        for index, item in enumerate(report["output_examples"], 1):
+            self.assertEqual(item["source_audio"], source)
+            self.assertEqual(item["sentence_index"], index)
+            self.assertEqual(item["language"], "Chinese")
+            self.assertTrue(item["voice_id"].startswith("zh/"))
+            self.assertEqual(Path(item["audio"]).parent, self.root / "outputs/run-cli")
+        self.assert_no_model_or_output_side_effects()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -51,9 +51,15 @@ def main(argv=None):
     validate_config(config)
     from tts_pipeline.data import prepare_jobs
     plan = prepare_jobs(config)
+    audio_root = Path(config["output"]["dir"]) / config["output"].get("audio_subdir", "audio")
+    examples = [{"audio": str(audio_root / rec.get("output_filename", rec["id"] + ".wav")),
+                 "language": rec["language"], "voice_id": rec["voice_id"],
+                 **{key: rec[key] for key in ("source_audio", "sentence_index") if key in rec}}
+                for rec in plan["records"][:5]]
     print(json.dumps({"records": len(plan["records"]), "segments": len(plan["jobs"]), "voices": len(plan["voices"]),
                       "gpus": config["runtime"]["gpus"], "batch_size_per_gpu": config["engine"]["batch_size"],
                       "model": config["model"]["path"], "output": config["output"]["dir"],
+                     "output_examples": examples,
                       "fingerprint": plan["fingerprint"]}, ensure_ascii=False, indent=2), flush=True)
     if args.dry_run:
         return 0

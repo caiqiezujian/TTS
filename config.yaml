@@ -1,12 +1,12 @@
-# 路径相对于本 config 文件；复制到 Linux 后修改 input/voices/model 即可。
+# 相对路径以本 config 所在目录为准。输入先用示例，正式运行前改 input.path。
 model:
   path: Qwen/Qwen3-TTS-12Hz-0.6B-Base
   revision: null
 
 input:
-  path: ./data/input.jsonl
-  format: auto                  # auto/jsonl/csv/txt；目录中每个 txt 为一条
-  language: auto               # Chinese/English/auto
+  path: ./data/translations.example.jsonl  # 改成你正式的翻译 JSON/JSONL 文件或目录
+  format: auto                  # auto/json/jsonl/csv/txt；翻译记录自动展开 sentences
+  language: auto                # 仅用于旧 text 输入；翻译记录严格使用 translation_lang
 
 voices:
   root: ./voices               # zh/、en/、common/；wav/flac/mp3/ogg + 可选同名 txt
@@ -45,5 +45,7 @@ runtime:
   progress_seconds: 10
 
 output:
-  dir: ./outputs/run001
-  gap_ms: 120                   # 同一原文的分段音频之间加入短停顿
+  dir: /data/data_process/yb/multilingual_asr/data/TTS-translations
+  naming: auto                 # 翻译句：源音频名_text1.wav；旧 text 输入：内部哈希名
+  audio_subdir: ""             # WAV 直接保存在 output.dir；填 audio 则放其 audio/ 子目录
+  gap_ms: 120                   # 一句译文内部若拆成多个生成片段，拼接时加入的停顿

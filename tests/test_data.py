@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import tempfile
 import unittest
@@ -40,6 +41,16 @@ class DataTests(unittest.TestCase):
 
     def write_rows(self, rows):
         self.input_path.write_text("\n".join(json.dumps(row, ensure_ascii=False) for row in rows), encoding="utf-8")
+
+    def translated_row(self, **overrides):
+        return {"audio": "/unmounted/de/5kXrj4PuriE_237.51_266.46.wav",
+                "translation_lang": "zh",
+                "sentences": [{"text": "German source text", "languages": ["de"],
+                               "text_translated": "例如，它们在运行温度下呈气态，因此可以方便地处理并加注到推进系统中。",
+                               "start_ms": 6880, "end_ms": 15040, "speaker": "spk1"},
+                              {"text": "Another source sentence", "languages": ["de"],
+                               "text_translated": "在单质形态下，稀有气体完全满足于自身，由一种气体组成。"}],
+                **overrides}
 
     def test_split_roundtrip_and_limits(self):
         for text in ["你好，世界！这是一段中文。" * 30,
@@ -151,6 +162,167 @@ class DataTests(unittest.TestCase):
         self.config["text"]["max_chars_en"] = 0
         with self.assertRaisesRegex(ValueError, "positive integer"):
             prepare_jobs(self.config)
+
+    def test_translated_sentences_have_source_names_and_target_voices(self):
+        row = self.translated_row()
+        self.write_rows([row])
+        self.config["text"]["max_chars_zh"] = 10
+        result = prepare_jobs(self.config)
+        self.assertEqual(len(result["records"]), 2)
+        by_job = {job["job_id"]: job for job in result["jobs"]}
+        for index, record in enumerate(result["records"], 1):
+            self.assertEqual(record["output_filename"], f"5kXrj4PuriE_237.51_266.46_text{index}.wav")
+            self.assertEqual(record["sentence_index"], index)
+            self.assertEqual(record["source_audio"], row["audio"])
+            self.assertEqual(record["translation_lang"], "zh")
+            self.assertEqual(record["language"], "Chinese")
+            self.assertTrue(record["voice_id"].startswith("zh/"))
+            segments = [by_job[job_id] for job_id in record["job_ids"]]
+            self.assertGreater(len(segments), 1)
+            self.assertEqual("".join(segment["text"] for segment in segments), row["sentences"][index - 1]["text_translated"])
+            self.assertEqual({segment["voice_id"] for segment in segments}, {record["voice_id"]})
+        self.assertEqual(result["records"][0]["source_start_ms"], 6880)
+        self.assertEqual(result["records"][0]["source_end_ms"], 15040)
+        self.assertEqual(result["records"][0]["source_speaker"], "spk1")
+        self.assertNotIn("source_start_ms", result["records"][1])
+
+    def test_explicit_target_language_overrides_source_and_text_detection(self):
+        row = self.translated_row(translation_lang="English")
+        self.write_rows([row])
+        self.config["input"]["language"] = "zh"
+        result = prepare_jobs(self.config)
+        for record in result["records"]:
+            self.assertEqual(record["translation_lang"], "en")
+            self.assertEqual(record["language"], "English")
+            self.assertTrue(record["voice_id"].startswith("en/"))
+
+    def test_translation_identity_and_voice_stay_stable_when_reordered(self):
+        rows = [self.translated_row(), self.translated_row(audio="/different/second.wav", translation_lang="en")]
+        self.write_rows(rows)
+        before = prepare_jobs(self.config)
+        rows[0]["translation_lang"] = "Chinese"
+        rows[0]["id"] = "ignored-for-translations"
+        self.write_rows(list(reversed(rows)))
+        after = prepare_jobs(self.config)
+        self.assertEqual(before["fingerprint"], after["fingerprint"])
+        self.assertEqual(sorted(before["records"], key=lambda row: row["id"]),
+                         sorted(after["records"], key=lambda row: row["id"]))
+
+    def test_json_object_array_and_recursive_directory_inputs(self):
+        path = self.root / "single.json"
+        row = self.translated_row()
+        self.config["input"]["path"] = str(path)
+        for content in [row, [row]]:
+            path.write_text(json.dumps(content, ensure_ascii=False), encoding="utf-8-sig")
+            self.assertEqual(len(prepare_jobs(self.config)["records"]), 2)
+        folder = self.root / "translations"
+        nested = folder / "nested"
+        nested.mkdir(parents=True)
+        (folder / "one.json").write_text(json.dumps(row, ensure_ascii=False), encoding="utf-8")
+        english = self.translated_row(audio="/other/en.wav", translation_lang="en")
+        (nested / "two.NDJSON").write_text(json.dumps(english), encoding="utf-8")
+        (nested / "reference.txt").write_text("Should never become a task", encoding="utf-8")
+        self.config["input"]["path"] = str(folder)
+        result = prepare_jobs(self.config)
+        self.assertEqual(len(result["records"]), 4)
+        self.assertTrue(all("translation_lang" in record for record in result["records"]))
+
+    def test_plain_directory_rows_get_distinct_automatic_ids(self):
+        folder = self.root / "flat"
+        nested = folder / "nested"
+        nested.mkdir(parents=True)
+        (folder / "one.jsonl").write_text('{"text":"Hello"}', encoding="utf-8")
+        (nested / "two.jsonl").write_text('{"text":"World"}', encoding="utf-8")
+        (folder / "array.json").write_text('[{"text":"Third"},{"text":"Fourth"}]', encoding="utf-8")
+        self.config["input"]["path"] = str(folder)
+        records = prepare_jobs(self.config)["records"]
+        self.assertEqual({row["source_id"] for row in records},
+                         {"one.jsonl:line-1", "nested/two.jsonl:line-1", "array.json:item-1", "array.json:item-2"})
+
+    def test_invalid_translations_report_the_original_sentence_index(self):
+        for invalid in [None, "", "  ", 123]:
+            row = self.translated_row()
+            row["sentences"][1]["text_translated"] = invalid
+            self.write_rows([row])
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, r"sentences\[2\].text_translated"):
+                prepare_jobs(self.config)
+        row = self.translated_row()
+        del row["sentences"][1]["text_translated"]
+        self.write_rows([row])
+        with self.assertRaisesRegex(ValueError, r"sentences\[2\].text_translated"):
+            prepare_jobs(self.config)
+        for sentences in [None, [], {}, "wrong", ["wrong"]]:
+            self.write_rows([self.translated_row(sentences=sentences)])
+            with self.subTest(sentences=sentences), self.assertRaisesRegex(ValueError, "sentences"):
+                prepare_jobs(self.config)
+
+    def test_translation_language_is_required_and_supports_only_explicit_targets(self):
+        for invalid in [None, "", "auto", "common", "de", "French", 1]:
+            row = self.translated_row(translation_lang=invalid)
+            self.write_rows([row])
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "translation_lang"):
+                prepare_jobs(self.config)
+        row = self.translated_row()
+        del row["translation_lang"]
+        self.write_rows([row])
+        with self.assertRaisesRegex(ValueError, "translation_lang"):
+            prepare_jobs(self.config)
+
+    def test_source_paths_support_windows_unicode_and_reject_unsafe_names(self):
+        self.write_rows([self.translated_row(audio=r"C:\data\中文语音_1.25_2.50.wav")])
+        self.assertEqual(prepare_jobs(self.config)["records"][0]["output_filename"], "中文语音_1.25_2.50_text1.wav")
+        for invalid in [None, "", "/data/", "/data/..", "/data/../file.wav", r"C:\data\..\file.wav",
+                        "/data/.wav", "/data/bad?.wav", "/data/bad:.wav", "/data/bad\x00.wav",
+                        "/data/bad .wav", "/data/file..wav", "/data/" + "长" * 90 + ".wav"]:
+            self.write_rows([self.translated_row(audio=invalid)])
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "audio|filename"):
+                prepare_jobs(self.config)
+
+    def test_duplicate_translated_sources_and_output_names_are_rejected(self):
+        row = self.translated_row()
+        self.write_rows([row, row])
+        with self.assertRaisesRegex(ValueError, "duplicate translated source sentence"):
+            prepare_jobs(self.config)
+        for different in [self.translated_row(audio="/other/5kXrj4PuriE_237.51_266.46.wav"),
+                          self.translated_row(translation_lang="en"),
+                          self.translated_row(audio="/other/5KXRJ4PURIE_237.51_266.46.WAV")]:
+            self.write_rows([row, different])
+            with self.subTest(different=different), self.assertRaisesRegex(ValueError, "duplicate output filename"):
+                prepare_jobs(self.config)
+        self.config["output"] = {"naming": "hash"}
+        result = prepare_jobs(self.config)
+        self.assertEqual(len({record["output_filename"] for record in result["records"]}), 4)
+        self.assertTrue(all(record["output_filename"] == record["id"] + ".wav" for record in result["records"]))
+
+    def test_output_layout_and_translation_naming_affect_fingerprint(self):
+        self.write_rows([self.translated_row()])
+        original = prepare_jobs(self.config)
+        self.config["output"] = {"naming": "source_sentence", "audio_subdir": "audio"}
+        self.assertEqual(original["fingerprint"], prepare_jobs(self.config)["fingerprint"])
+        self.config["output"]["naming"] = "hash"
+        self.assertNotEqual(original["fingerprint"], prepare_jobs(self.config)["fingerprint"])
+        self.config["output"] = {"audio_subdir": ""}
+        self.assertNotEqual(original["fingerprint"], prepare_jobs(self.config)["fingerprint"])
+        self.write_rows(self.rows)
+        self.config["output"] = {"naming": "source_sentence"}
+        with self.assertRaisesRegex(ValueError, "requires translated sentences"):
+            prepare_jobs(self.config)
+
+    def test_flat_text_default_fingerprint_matches_original_resume_contract(self):
+        result = prepare_jobs(self.config)
+        legacy_settings = {"format_version": 1, "model": self.config["model"],
+                           "generation": self.config["generation"],
+                           "text": {"Chinese": 40, "English": 80}, "voices": self.config["voices"],
+                           "output": {"gap_ms": 120},
+                           "records": sorted(result["records"], key=lambda row: row["id"]),
+                           "voices_resolved": result["voices"],
+                           "jobs": sorted(result["jobs"], key=lambda row: row["job_id"])}
+        encoded = json.dumps(legacy_settings, sort_keys=True, ensure_ascii=False,
+                             separators=(",", ":"), allow_nan=False).encode("utf-8")
+        self.assertEqual(result["fingerprint"], hashlib.sha256(encoded).hexdigest())
+        self.assertTrue(all("output_filename" not in row for row in result["records"]))
+        self.config["output"] = {"naming": "hash", "audio_subdir": "audio"}
+        self.assertEqual(result["fingerprint"], prepare_jobs(self.config)["fingerprint"])
 
 
 if __name__ == "__main__":

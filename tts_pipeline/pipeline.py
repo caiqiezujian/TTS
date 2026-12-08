@@ -5,12 +5,14 @@ import json
 import multiprocessing as mp
 import os
 import queue
+import re
 import signal
+import tempfile
 import time
 import traceback
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from .storage import Ledger, RunLock, atomic_json
 
@@ -234,11 +236,72 @@ def _generate(config, plan, ledger, backend_factory):
             "startup_seconds": (first_dispatch or start) - start}
 
 
+def _audio_directory(config):
+    root = Path(config["output"]["dir"]).resolve()
+    subdir = config["output"].get("audio_subdir", "audio")
+    if (not isinstance(subdir, str) or "\\" in subdir or ":" in subdir
+            or PurePosixPath(subdir).is_absolute() or ".." in PurePosixPath(subdir).parts):
+        raise ValueError("output.audio_subdir must be a safe relative directory or an empty string")
+    if PurePosixPath(subdir).parts and PurePosixPath(subdir).parts[0].casefold() == "segments":
+        raise ValueError("output.audio_subdir cannot use the internal segments directory")
+    directory = (root / subdir).resolve()
+    if directory != root and root not in directory.parents:
+        raise ValueError("Output audio directory escapes output.dir through a symlink")
+    return directory
+
+
+def _audio_path(record, config):
+    filename = record.get("output_filename", record["id"] + ".wav")
+    if (not isinstance(filename, str) or not filename.endswith(".wav")
+            or filename in {".wav", "..wav"} or filename[-1:] in {".", " "}
+            or re.search(r'[<>:"/\\|?*\x00-\x1f]', filename)
+            or len(filename.encode("utf-8")) > 255):
+        raise ValueError(f"Unsafe output_filename: {filename!r}")
+    if filename.split(".", 1)[0].upper() in {
+            "CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)),
+            *(f"LPT{i}" for i in range(1, 10))}:
+        raise ValueError(f"Unsafe output_filename: {filename!r}")
+    directory = _audio_directory(config)
+    path = directory / filename
+    if path.is_symlink() or path.resolve().parent != directory:
+        raise ValueError(f"Output audio path is a symlink or escapes its directory: {path}")
+    return path
+
+
+def _check_output_targets(config, plan):
+    """Fail before generation on collisions or unowned existing audio files."""
+    targets = {}
+    for record in plan["records"]:
+        target = _audio_path(record, config)
+        key = str(target).casefold()
+        if key in targets:
+            raise ValueError(f"Duplicate output audio filename: {target.name}")
+        targets[key] = (record, target)
+    existing = [(record, path) for record, path in targets.values() if path.exists()]
+    if not existing:
+        return
+    output = Path(config["output"]["dir"])
+    previous_path = output / "plan.json"
+    if not (output / "state.sqlite3").is_file() or not previous_path.is_file():
+        raise ValueError(f"Output audio already exists and is not owned by this run: {existing[0][1]}; use a different output.dir")
+    previous = json.loads(previous_path.read_text(encoding="utf-8"))
+    if previous.get("fingerprint") != plan["fingerprint"]:
+        raise ValueError("Input/model/voice/generation settings changed. Use a different output.dir; existing results were not overwritten.")
+    known = {row["id"]: row.get("output_filename", row["id"] + ".wav")
+             for row in previous.get("records", [])}
+    for record, path in existing:
+        if not path.is_file() or known.get(record["id"]) != path.name:
+            raise ValueError(f"Output audio already exists and is not owned by this record: {path}")
+
+
 def _assemble_record(record, rows, config):
-    import numpy as np
     import soundfile as sf
 
-    metadata = {key: record[key] for key in ("id", "source_id", "text", "language", "voice_id") if key in record}
+    destination = _audio_path(record, config)
+    metadata = {key: record[key] for key in (
+        "id", "source_id", "text", "language", "voice_id", "source_audio", "sentence_index",
+        "translation_lang", "source_start_ms", "source_end_ms", "source_speaker") if key in record}
+    metadata["output_filename"] = destination.name
     failed = [job_id for job_id in record["job_ids"] if rows[job_id]["status"] != "success"]
     if failed:
         return {**metadata, "status": "failed", "failed_job_ids": failed}
@@ -249,7 +312,6 @@ def _assemble_record(record, rows, config):
     sample_rate = rates.pop()
     gap = round(sample_rate * config["output"]["gap_ms"] / 1000)
     expected_frames = sum(piece["frames"] for piece in pieces) + gap * (len(pieces) - 1)
-    destination = Path(config["output"]["dir"]) / "audio" / (record["id"] + ".wav")
     valid = False
     if destination.exists():
         try:
@@ -259,15 +321,21 @@ def _assemble_record(record, rows, config):
         except (OSError, RuntimeError):
             pass
     if not valid:
-        temporary = destination.with_suffix(".wav.tmp")
-        with sf.SoundFile(str(temporary), "w", samplerate=sample_rate, channels=1, format="WAV", subtype="PCM_16") as target:
-            for index, piece in enumerate(pieces):
-                if index and gap:
-                    _write_silence(target, gap)
-                with sf.SoundFile(piece["path"]) as source:
-                    for block in source.blocks(blocksize=65536, dtype="int16"):
-                        target.write(block)
-        os.replace(temporary, destination)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        fd, temporary_name = tempfile.mkstemp(prefix=".tts-merge-", suffix=".wav.tmp", dir=destination.parent)
+        os.close(fd)
+        temporary = Path(temporary_name)
+        try:
+            with sf.SoundFile(str(temporary), "w", samplerate=sample_rate, channels=1, format="WAV", subtype="PCM_16") as target:
+                for index, piece in enumerate(pieces):
+                    if index and gap:
+                        _write_silence(target, gap)
+                    with sf.SoundFile(piece["path"]) as source:
+                        for block in source.blocks(blocksize=65536, dtype="int16"):
+                            target.write(block)
+            os.replace(temporary, destination)
+        finally:
+            temporary.unlink(missing_ok=True)
     return {**metadata, "status": "success", "audio": str(destination), "sample_rate": sample_rate,
             "frames": expected_frames, "duration_seconds": expected_frames / sample_rate, "segments": len(pieces)}
 
@@ -282,13 +350,15 @@ def _write_silence(target, frames):
 
 def run_pipeline(config, plan, backend_factory="tts_pipeline.backend:TTSBackend"):
     output = Path(config["output"]["dir"])
+    _audio_directory(config)
     output.mkdir(parents=True, exist_ok=True)
     start = time.monotonic()
     with RunLock(output / ".run.lock"):
+        _check_output_targets(config, plan)
         ledger = Ledger(output / "state.sqlite3", plan["fingerprint"], plan["jobs"], config["runtime"].get("retry_failed", True))
         try:
             (output / "segments").mkdir(exist_ok=True)
-            (output / "audio").mkdir(exist_ok=True)
+            _audio_directory(config).mkdir(parents=True, exist_ok=True)
             atomic_json(output / "config.resolved.json", config)
             atomic_json(output / "voices.json", plan["voices"])
             atomic_json(output / "plan.json", {"fingerprint": plan["fingerprint"], "records": plan["records"], "jobs": plan["jobs"]})

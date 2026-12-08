@@ -22,18 +22,18 @@
 
 [vLLM 0.18.0](https://pypi.org/project/vllm/0.18.0/) 与 [vLLM-Omni 0.18.0](https://pypi.org/project/vllm-omni/0.18.0/) 均声明 `Python >=3.10,<3.14`。3.12 是先前 GSPO 容器使用的版本，不是 TTS 必须使用的唯一版本。该范围表示依赖声明与主要 wheel 的支持范围，不表示本项目已在全部 Python 版本上完成 GPU 实测；实际环境仍须通过安装检查与试合成。
 
-沿用 FLEX-GSPO 的环境创建方式：**在计划运行 TTS 的 GPU 容器内，用当前 `python3` 和 `--system-site-packages` 显式创建环境**。可以使用现有 `Flex_web` 容器，无需为 TTS 更换容器。GSPO 的历史指南见 `FLEX/FLEX-GSPO/docx/GSPO_v4_新格式数据_完整运行指南.md` 第 2 节；解释器路径以当前容器为准，不能照搬历史镜像中的路径。当前目录统一使用 `/data/yb/venvs`。
+沿用 FLEX-GSPO 的环境创建方式：**在计划运行 TTS 的 GPU 容器内，用当前 `python3` 和 `--system-site-packages` 显式创建环境**。可以使用现有 `Flex_web` 容器，无需为 TTS 更换容器。GSPO 的历史指南见 `FLEX/FLEX-GSPO/docx/GSPO_v4_新格式数据_完整运行指南.md` 第 2 节；解释器路径以当前容器为准，不能照搬历史镜像中的路径。当前目录统一使用 `/data/yb/vens`。
 
 先进入实际用于推理的 GPU 容器，在挂载的 TTS 项目目录操作。如果激活了 Conda base，先 `conda deactivate`。使用容器中 Python 3.10–3.13 的解释器；用户提供的 `Flex_web` 检查结果为 `/usr/bin/python3`、Python 3.12.12，满足版本范围。**以下创建和安装命令只用于首次准备，已有可用 TTS 环境时跳过这两步，只激活。**
 
 ```bash
-mkdir -p /data/yb/venvs
+mkdir -p /data/yb/vens
 
 python3 -m venv \
   --system-site-packages \
-  /data/yb/venvs/qwen3-tts
+  /data/yb/vens/qwen3-tts
 
-source /data/yb/venvs/qwen3-tts/bin/activate
+source /data/yb/vens/qwen3-tts/bin/activate
 python3 -c "import sys; print('Python:', sys.executable); print('Version:', sys.version)"
 
 bash scripts/setup_env.sh
@@ -42,28 +42,33 @@ python3 run.py --check-env
 
 `--system-site-packages` 让新环境可见容器已有的底层包；它依赖创建环境的容器 Python，不能在宿主机直接激活后当作独立环境。这里只沿用 GSPO 的创建方式：TTS 的 vLLM/Transformers 目标版本与 GSPO 不同，安装脚本会在 TTS venv 中安装固定依赖，本地包优先于继承包。不要在已有 `flex-gspo-online` 环境中运行 TTS 安装脚本。`pip check` 会检查继承包与本地包的依赖关系，GPU/API 检查仍需在目标容器中实际通过。
 
-后续在同一类容器内激活已准备的环境，或执行 `TTS_VENV=/data/yb/venvs/qwen3-tts bash run.sh`。安装和启动脚本均按 `TTS_PYTHON`、`TTS_VENV/bin/python`、已激活 venv 的 `$VIRTUAL_ENV/bin/python` 的顺序选择解释器；启动脚本最后还兼容项目 `.venv/bin/python`。安装脚本在没有选择环境、环境缺失或指向基础 Python 时明确失败，不会另建环境。激活新环境前，应清除先前指向其他环境的 `TTS_PYTHON` / `TTS_VENV`，或将它们更新为当前 TTS 环境。`python3 run.py --check-env` 仅显示版本和 GPU 清单，不代替实际试合成。
+后续在同一类容器内激活已准备的环境，或执行 `TTS_VENV=/data/yb/vens/qwen3-tts bash run.sh`。安装和启动脚本均按 `TTS_PYTHON`、`TTS_VENV/bin/python`、已激活 venv 的 `$VIRTUAL_ENV/bin/python` 的顺序选择解释器；启动脚本最后还兼容项目 `.venv/bin/python`。安装脚本在没有选择环境、环境缺失或指向基础 Python 时明确失败，不会另建环境。激活新环境前，应清除先前指向其他环境的 `TTS_PYTHON` / `TTS_VENV`，或将它们更新为当前 TTS 环境。`python3 run.py --check-env` 仅显示版本和 GPU 清单，不代替实际试合成。
 
 服务器需提供 Python 3.10–3.13、venv、glibc >= 2.31 和兼容安装 wheel 的 NVIDIA 驱动。检查脚本显示的 Torch CUDA build 与 CUDA 运算结果，不能仅根据系统 `nvcc` 版本判断。首次联网下载依赖/模型；模型放在本地后可直接使用本地路径进行推理。
 
 ## 2. 修改主配置
 
-`config.yaml` 中通常先修改三处：
+`config.yaml` 已按翻译数据批量生成任务配置：8 张卡、每卡 16 路请求、按目标语言随机选择参考音色、按源音频名与句序命名。输入路径先指向可直接预检的示例；正式运行前修改 `input.path`，有本地模型时再修改 `model.path`。
 
 ```yaml
 model:
   path: /data/models/Qwen3-TTS-12Hz-0.6B-Base
   revision: null
 input:
-  path: /data/tts/input.jsonl
+  path: ./data/translations.example.jsonl  # 替换为正式翻译 JSON/JSONL 文件或目录
   format: auto
   language: auto
 voices:
-  root: /data/tts/voices
+  root: ./voices
   manifest: null
   mode: x_vector_only
   match_language: true
   cache_dir: ./cache/voices
+output:
+  dir: /data/data_process/yb/multilingual_asr/data/TTS-translations
+  naming: auto
+  audio_subdir: ""
+  gap_ms: 120
 ```
 
 以上是对应字段示例；其他段落保留原配置。模型也可以填 Hugging Face ID，父进程会先下载一次，再把本地目录交给八个 GPU 实例。需要 1.7B 时把 `model.path` 改为对应 `1.7B-Base`，并使用新的 `output.dir`。已有本地模型目录须含 `config.json`、safetensors 权重和 `speech_tokenizer/`。
@@ -75,22 +80,48 @@ voices:
 项目提供 40 个公开参考音色的下载锁定清单和重建工具：中文 AISHELL-3 20 个、英文 VCTK 0.92 20 个，每个对应不同说话人。转换后的参考 WAV 保存在本地，Git 中包含来源、文字稿与下载程序。使用方法见 [voices/README.md](voices/README.md)：
 
 ```bash
-python3 -m venv /data/yb/venvs/tts-voices
-/data/yb/venvs/tts-voices/bin/python -m pip install -r requirements-voices.txt
-/data/yb/venvs/tts-voices/bin/python scripts/download_public_voices.py
-/data/yb/venvs/tts-voices/bin/python scripts/download_public_voices.py --verify-only
-/data/yb/venvs/tts-voices/bin/python run.py --config configs/public_voices_smoke.yaml --dry-run
+python3 -m venv /data/yb/vens/tts-voices
+/data/yb/vens/tts-voices/bin/python -m pip install -r requirements-voices.txt
+/data/yb/vens/tts-voices/bin/python scripts/download_public_voices.py
+/data/yb/vens/tts-voices/bin/python scripts/download_public_voices.py --verify-only
+/data/yb/vens/tts-voices/bin/python run.py --config configs/public_voices_smoke.yaml --dry-run
 ```
 
 准备环境只负责下载、转换和预检；真实 GPU 试合成使用推理环境：
 
 ```bash
-/data/yb/venvs/qwen3-tts/bin/python run.py --config configs/public_voices_smoke.yaml
+/data/yb/vens/qwen3-tts/bin/python run.py --config configs/public_voices_smoke.yaml
 ```
 
 这个独立配置只朗读两条中英文示例，默认单卡。正式大批量任务继续使用根目录 `config.yaml`，填写自己的 `input.path`。
 
-推荐 JSONL，一行一条原始文本：
+**翻译数据：JSONL 每行一条源音频记录，自动逐句合成 `text_translated`。**
+
+```json
+{"audio":"/data/source/5kXrj4PuriE_237.51_266.46.wav","translation_lang":"zh","sentences":[{"text":"Source sentence one.","text_translated":"例如，它们在运行温度下呈气态，因此可以方便地处理并加注到推进系统中。"},{"text":"Source sentence two.","text_translated":"在单质形态下，稀有气体完全满足于自身，由一种气体组成。"}]}
+```
+
+完整示例在 `data/translations.example.jsonl`。按当前主配置，这条源记录生成两个独立文件：
+
+```text
+/data/data_process/yb/multilingual_asr/data/TTS-translations/
+  5kXrj4PuriE_237.51_266.46_text1.wav
+  5kXrj4PuriE_237.51_266.46_text2.wav
+```
+
+- 只朗读 `sentences[i].text_translated`，不会朗读原文 `text` 或带标签的 `text_tagged`。
+- `translation_lang: zh` 使用中文参考音色池，`en` 使用英文池，也接受 `Chinese` / `English` 等现有别名。源句 `languages` 即使是 `de`，也不影响目标中文合成。当前版本只支持中文、英文目标语言；缺失或不支持的目标语言会在预检时明确报错。
+- 每句分别随机选一个目标语言音色；选择由种子、源音频标识、目标语言和原始句序固定。句子内部切分、重试或更换 GPU 不会换声音。同一源音频的不同句子可以选到不同音色，也可能重复选中同一个。
+- `_text1` 对应原始 `sentences[0]`，依次类推。空白或缺失的译文会报出具体位置，不会跳过后重新编号。
+- 一句译文太长时，仍按已有逻辑内部拆段生成，再合并成该句的一个 `_textN.wav`。`gap_ms` 只作用于该句的内部片段。
+- 源 `audio` 只用于标识和命名，不需要在 TTS 机器上存在。源时间戳用于记录对应关系，不用于强制拉伸或截短生成音频。
+- 同一个输出目录内如有重复源句，或不同源记录产生同名 WAV，会在加载模型前报错，避免覆盖。若同一源音频要生成多个目标语种，分别配置不同输出目录。
+
+输入支持 JSONL、单个 JSON 对象、JSON 对象数组，以及递归读取 JSON/JSONL 文件的目录。`input.format: auto` 时，目录内存在 JSON/JSONL 就读取这类文件，否则保持原有 TXT 目录行为。
+
+`output.naming: auto` 对翻译记录采用 `源音频名_textN.wav`，对下方旧版文本记录仍使用哈希名；`source_sentence` 要求输入是翻译记录；`hash` 强制使用哈希名。`output.audio_subdir: ""` 直接写入输出根目录，填 `audio` 则写入其 `audio/` 子目录；未配置该字段时兼容原来的 `audio/` 布局。
+
+**原有的平铺文本 JSONL 继续支持：**
 
 ```json
 {"id":"zh_0001","text":"这里是需要生成语音的中文文本。","language":"Chinese"}
@@ -105,7 +136,7 @@ python3 -m venv /data/yb/venvs/tts-voices
 - 单个 TXT：每个非空行是一条记录。
 - TXT 目录：递归读取，每个 `.txt` 文件是一条记录。
 
-建议使用显式 ID 的 JSONL，方便更改数据顺序后保持音色分配稳定。文件名使用内部安全哈希，原始 ID 保留在输出清单 `source_id` 中。
+平铺文本建议使用显式 ID，方便更改数据顺序后保持音色分配稳定。内部任务始终使用安全哈希 ID；最终 WAV 的命名由 `output.naming` 控制。翻译输出清单额外保留 `source_audio`、`sentence_index`、`translation_lang`，以及提供时的源时间戳、说话人信息。
 
 音色目录示例：
 
@@ -148,6 +179,16 @@ voices/
 ```bash
 bash run.sh --dry-run
 ```
+
+针对翻译格式先用原始示例做单卡试合成；输出到项目内独立测试目录，不写正式数据目录：
+
+```bash
+source /data/yb/vens/qwen3-tts/bin/activate
+python3 run.py --config configs/translations_smoke.yaml --dry-run
+python3 run.py --config configs/translations_smoke.yaml
+```
+
+预检应得到 2 条译文记录、2 个生成片段，`output_examples` 显示目标文件名、语言和选中的音色。实际结果在 `outputs/translations_smoke/`，文件名即上面的两个 `_textN.wav`。测试配置中的 `model.path` 独立于主配置，使用本地模型时也应填写正确路径。
 
 首次在真实 GPU 上先生成 8 条样本，并试听对应音频：
 
@@ -194,10 +235,11 @@ python scripts/benchmark.py --samples 1024 --gpus 0,1,2,3,4,5,6,7 --batches 8,16
 ## 6. 输出与续跑
 
 ```text
-outputs/run001/
-  audio/                  # 每条原始文本对应的完整 WAV
+TTS-translations/
+  5kXrj4PuriE_237.51_266.46_text1.wav  # 第一条译文
+  5kXrj4PuriE_237.51_266.46_text2.wav  # 第二条译文
   segments/               # 可恢复的段落 WAV
-  manifest.jsonl          # 原ID、文本、音色、音频路径、时长、成功/失败
+  manifest.jsonl          # 源音频、原句序、目标语言、译文、音色、输出路径、时长、状态
   state.sqlite3           # 主进程管理的持久化任务状态
   failures.json           # 失败的段落、尝试次数、错误
   summary.json            # 完成数和本次实测速率

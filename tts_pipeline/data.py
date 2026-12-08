@@ -10,6 +10,7 @@ import csv
 import hashlib
 import json
 import re
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -119,25 +120,32 @@ def _jsonl_rows(path: Path):
             yield number, row
 
 
-def _input_rows(settings: dict):
-    raw_path = settings.get("path")
-    if not raw_path:
-        raise ValueError("input.path is required")
-    path = Path(raw_path).expanduser().resolve()
-    if not path.exists():
-        raise FileNotFoundError(f"Input path does not exist: {path}")
-    if path.is_dir():
-        for file in sorted(path.rglob("*.txt")):
-            relative = file.relative_to(path).as_posix()
-            yield relative, {"id": relative, "text": file.read_text(encoding="utf-8-sig")}
-        return
-    file_format = str(settings.get("format", "auto")).lower()
+def _json_rows(path: Path):
+    try:
+        value = json.loads(path.read_text(encoding="utf-8-sig"))
+    except json.JSONDecodeError as error:
+        raise ValueError(f"{path}:{error.lineno}: invalid JSON: {error.msg}") from error
+    rows = [value] if isinstance(value, dict) else value
+    if not isinstance(rows, list):
+        raise ValueError(f"{path}: expected a JSON object or array of objects")
+    for number, row in enumerate(rows, 1):
+        if not isinstance(row, dict):
+            raise ValueError(f"{path}:item-{number}: expected a JSON object")
+        yield number, row
+
+
+_INPUT_FORMATS = {".json": "json", ".jsonl": "jsonl", ".ndjson": "jsonl",
+                  ".csv": "csv", ".txt": "txt"}
+
+
+def _file_input_rows(path: Path, file_format: str, id_prefix: str = ""):
     if file_format == "auto":
-        file_format = {".jsonl": "jsonl", ".ndjson": "jsonl",
-                       ".csv": "csv", ".txt": "txt"}.get(path.suffix.lower(), "")
-    if file_format == "jsonl":
-        for number, row in _jsonl_rows(path):
-            yield f"{path}:{number}", {"id": f"line-{number}", **row}
+        file_format = _INPUT_FORMATS.get(path.suffix.lower(), "")
+    if file_format in {"json", "jsonl"}:
+        read_rows = _json_rows if file_format == "json" else _jsonl_rows
+        label = "item" if file_format == "json" else "line"
+        for number, row in read_rows(path):
+            yield f"{path}:{label}-{number}", {"id": f"{id_prefix}{label}-{number}", **row}
     elif file_format == "csv":
         with path.open("r", encoding="utf-8-sig", newline="") as handle:
             reader = csv.DictReader(handle)
@@ -146,15 +154,98 @@ def _input_rows(settings: dict):
             for number, row in enumerate(reader, 2):
                 row = {key: value for key, value in row.items() if key is not None}
                 if not row.get("id"):
-                    row["id"] = f"line-{number}"
+                    row["id"] = f"{id_prefix}line-{number}"
                 yield f"{path}:{number}", row
     elif file_format == "txt":
         with path.open("r", encoding="utf-8-sig") as handle:
             for number, line in enumerate(handle, 1):
                 if line.strip():
-                    yield f"{path}:{number}", {"id": f"line-{number}", "text": line}
+                    yield f"{path}:{number}", {"id": f"{id_prefix}line-{number}", "text": line}
     else:
-        raise ValueError(f"Unknown input format for {path}; set input.format to jsonl, csv, or txt")
+        raise ValueError(f"Unknown input format for {path}; set input.format to json, jsonl, csv, or txt")
+
+
+def _input_rows(settings: dict):
+    raw_path = settings.get("path")
+    if not raw_path:
+        raise ValueError("input.path is required")
+    path = Path(raw_path).expanduser().resolve()
+    if not path.exists():
+        raise FileNotFoundError(f"Input path does not exist: {path}")
+    file_format = str(settings.get("format", "auto")).lower()
+    if path.is_dir():
+        files = sorted(file for file in path.rglob("*") if file.is_file())
+        json_files = [file for file in files if _INPUT_FORMATS.get(file.suffix.lower()) in {"json", "jsonl"}]
+        if file_format in {"auto", "json", "jsonl"} and (json_files or file_format != "auto"):
+            for file in json_files:
+                actual_format = _INPUT_FORMATS[file.suffix.lower()]
+                if file_format != "auto" and actual_format != file_format:
+                    continue
+                relative = file.relative_to(path).as_posix()
+                yield from _file_input_rows(file, actual_format, id_prefix=f"{relative}:")
+            return
+        if file_format not in {"auto", "txt"}:
+            raise ValueError("Directory input.format must be auto, json, jsonl, or txt")
+        for file in files:
+            if file.suffix.lower() != ".txt":
+                continue
+            relative = file.relative_to(path).as_posix()
+            yield relative, {"id": relative, "text": file.read_text(encoding="utf-8-sig")}
+        return
+    yield from _file_input_rows(path, file_format)
+
+
+def _source_audio(value: Any, location: str) -> tuple[str, str, str]:
+    """Validate a source identifier without opening it, on either OS path style."""
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{location}: audio must be a non-empty source audio path")
+    audio = value.strip()
+    normalized = audio.replace("\\", "/")
+    parts = normalized.split("/")
+    basename = parts[-1]
+    stem = basename.rsplit(".", 1)[0] if "." in basename else basename
+    invalid_chars = '<>:"/\\|?*'
+    if (".." in parts or not stem or stem in {".", ".."}
+            or stem.endswith((".", " ")) or basename.endswith((".", " "))
+            or any(char in invalid_chars or ord(char) < 32 or ord(char) == 127 for char in basename)):
+        raise ValueError(f"{location}: audio has an unsafe or invalid filename stem: {audio!r}")
+    return audio, normalized, stem
+
+
+def _expanded_input_rows(settings: dict):
+    for location, row in _input_rows(settings):
+        if "sentences" not in row and "translation_lang" not in row:
+            yield location, row, {}
+            continue
+        value = row.get("translation_lang")
+        try:
+            language = _language(value, voice=True) if isinstance(value, str) and value.strip() else "Common"
+        except ValueError as error:
+            raise ValueError(f"{location}: translation_lang must explicitly select zh or en: {value!r}") from error
+        if language == "Common":
+            raise ValueError(f"{location}: translation_lang must explicitly select zh or en: {value!r}")
+        language_code = {"Chinese": "zh", "English": "en"}[language]
+        audio, normalized_audio, stem = _source_audio(row.get("audio"), location)
+        sentences = row.get("sentences")
+        if not isinstance(sentences, list) or not sentences:
+            raise ValueError(f"{location}: sentences must be a non-empty array")
+        for index, sentence in enumerate(sentences, 1):
+            sentence_location = f"{location}:sentences[{index}]"
+            if not isinstance(sentence, dict):
+                raise ValueError(f"{sentence_location}: expected a sentence object")
+            text = _nonempty_text(sentence.get("text_translated"), f"{sentence_location}.text_translated")
+            source_id = json.dumps(["translation", normalized_audio, language_code, index],
+                                   ensure_ascii=False, separators=(",", ":"))
+            filename = f"{stem}_text{index}.wav"
+            if len(filename.encode("utf-8")) > 255:
+                raise ValueError(f"{sentence_location}: output filename exceeds 255 UTF-8 bytes")
+            provenance = {"source_audio": audio, "sentence_index": index,
+                          "translation_lang": language_code, "output_filename": filename}
+            for source, destination in [("start_ms", "source_start_ms"), ("end_ms", "source_end_ms"),
+                                        ("speaker", "source_speaker")]:
+                if source in sentence:
+                    provenance[destination] = sentence[source]
+            yield sentence_location, {"id": source_id, "text": text, "language": language}, provenance
 
 
 def _voice_language(relative: Path) -> str:
@@ -247,12 +338,18 @@ def prepare_jobs(config: dict) -> dict:
     Record IDs and job IDs are safe output filenames; ``source_id`` retains the
     user ID. Voice selection uses the original ID and run seed, so reordering
     explicit-ID input rows or changing GPU/batch counts cannot change voices.
-    Explicit ``voice_id`` selects that voice even across language pools.
+    Translation records use source audio, target language, and sentence index
+    as their stable identity, and expose a readable ``output_filename``.
+    Explicit ``voice_id`` on plain text selects that voice across language pools.
     """
     input_settings = config.get("input", {})
     voice_settings = config.get("voices", {})
     text_settings = config.get("text", {})
     generation = config.get("generation", {})
+    output_settings = config.get("output", {})
+    naming = output_settings.get("naming", "auto")
+    if naming not in {"auto", "hash", "source_sentence"}:
+        raise ValueError("output.naming must be auto, hash, or source_sentence")
     seed = generation.get("seed", 42)
     if isinstance(seed, bool) or not isinstance(seed, int):
         raise ValueError("generation.seed must be an integer")
@@ -266,7 +363,8 @@ def prepare_jobs(config: dict) -> dict:
     records: list[dict] = []
     jobs: list[dict] = []
     seen: set[str] = set()
-    for location, row in _input_rows(input_settings):
+    filenames: dict[str, str] = {}
+    for location, row, provenance in _expanded_input_rows(input_settings):
         text = _nonempty_text(row.get("text"), location)
         original_id = row.get("id")
         if isinstance(original_id, bool) or not isinstance(original_id, (str, int)):
@@ -275,9 +373,20 @@ def prepare_jobs(config: dict) -> dict:
         if not source_id:
             raise ValueError(f"{location}: id must not be empty")
         if source_id in seen:
-            raise ValueError(f"{location}: duplicate input id {source_id!r}")
+            detail = " (duplicate translated source sentence)" if provenance else ""
+            raise ValueError(f"{location}: duplicate input id {source_id!r}{detail}")
         seen.add(source_id)
         record_id = "r_" + hashlib.sha256(source_id.encode("utf-8")).hexdigest()[:24]
+        if naming == "source_sentence" and not provenance:
+            raise ValueError(f"{location}: output.naming=source_sentence requires translated sentences with audio")
+        filename = provenance["output_filename"] if provenance and naming != "hash" else f"{record_id}.wav"
+        filename_key = unicodedata.normalize("NFC", filename).casefold()
+        if filename_key in filenames:
+            raise ValueError(f"{location}: duplicate output filename {filename!r}; already used at "
+                             f"{filenames[filename_key]}. Use unique source audio basenames or output.naming=hash")
+        filenames[filename_key] = location
+        if provenance:
+            provenance["output_filename"] = filename
         language = _language(row.get("language") or input_settings.get("language", "auto"), text=text)
         selected = row.get("voice_id")
         if selected:
@@ -299,13 +408,22 @@ def prepare_jobs(config: dict) -> dict:
                          "language": language, "voice_id": selected,
                          "seed": int(_canonical_hash([seed, job_id])[:8], 16) % (2 ** 31)})
         records.append({"id": record_id, "source_id": source_id, "text": text,
-                        "language": language, "voice_id": selected, "job_ids": record_jobs})
+                        "language": language, "voice_id": selected, "job_ids": record_jobs, **provenance})
     if not records:
         raise ValueError("Input contains no text records")
+    semantic_output = {"gap_ms": output_settings.get("gap_ms", 120)}
+    # The default flat-text layout preserves existing run fingerprints. For
+    # translated records, auto and source_sentence are equivalent; plain text
+    # auto and hash are equivalent. Include only changed naming semantics.
+    if naming == "hash" and any("translation_lang" in record for record in records):
+        semantic_output["naming"] = "hash"
+    audio_subdir = output_settings.get("audio_subdir", "audio")
+    if audio_subdir != "audio":
+        semantic_output["audio_subdir"] = audio_subdir
     semantic_settings = {"format_version": 1, "model": config.get("model", {}),
                          "generation": {**generation, "seed": seed},
                          "text": limits, "voices": voice_settings,
-                         "output": {"gap_ms": config.get("output", {}).get("gap_ms", 120)},
+                         "output": semantic_output,
                          "records": sorted(records, key=lambda item: item["id"]),
                          "voices_resolved": voices,
                          "jobs": sorted(jobs, key=lambda item: item["job_id"])}
