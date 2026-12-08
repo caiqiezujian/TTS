@@ -3,3 +3,7 @@
 *.py text eol=lf
 *.yaml text eol=lf
 *.jsonl text eol=lf
+*.json text eol=lf
+voices/**/*.txt text eol=lf
+# Preserve upstream license and attribution notices byte-for-byte.
+voices/licenses/* -text -whitespace

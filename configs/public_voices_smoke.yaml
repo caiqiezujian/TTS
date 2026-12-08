@@ -1,0 +1,43 @@
+# 下载公开音色后，用现有中英文示例做预检/单卡试合成。
+# 正式批量任务使用项目根目录 config.yaml。
+model:
+  path: Qwen/Qwen3-TTS-12Hz-0.6B-Base
+  revision: null
+input:
+  path: ../data/input.example.jsonl
+  format: jsonl
+  language: auto
+voices:
+  root: ../voices
+  manifest: null
+  mode: x_vector_only
+  match_language: true
+  cache_dir: ../cache/voices
+text:
+  max_chars_zh: 180
+  max_chars_en: 600
+engine:
+  stage_config: ./deploy.yaml
+  dtype: bfloat16
+  batch_size: 2
+  enforce_eager: false
+  init_timeout: 900
+generation:
+  seed: 42
+  temperature: 0.9
+  top_p: 1.0
+  top_k: 50
+  repetition_penalty: 1.05
+  max_new_tokens: 2048
+runtime:
+  gpus: [0]
+  cpu_threads_per_worker: 4
+  writer_threads_per_worker: 2
+  merge_threads: 2
+  batch_timeout: 900
+  max_retries: 2
+  retry_failed: true
+  progress_seconds: 10
+output:
+  dir: ../outputs/public_voices_smoke
+  gap_ms: 120

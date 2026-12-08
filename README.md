@@ -56,6 +56,24 @@ voices:
 
 ## 3. 文本与参考音色
 
+项目提供 40 个公开参考音色的下载锁定清单和重建工具：中文 AISHELL-3 20 个、英文 VCTK 0.92 20 个，每个对应不同说话人。转换后的参考 WAV 保存在本地，Git 中包含来源、文字稿与下载程序。使用方法见 [voices/README.md](voices/README.md)：
+
+```bash
+python3 -m venv .venv-voices
+.venv-voices/bin/python -m pip install -r requirements-voices.txt
+.venv-voices/bin/python scripts/download_public_voices.py
+.venv-voices/bin/python scripts/download_public_voices.py --verify-only
+.venv-voices/bin/python run.py --config configs/public_voices_smoke.yaml --dry-run
+```
+
+准备环境只负责下载、转换和预检；真实 GPU 试合成使用推理环境：
+
+```bash
+.venv/bin/python run.py --config configs/public_voices_smoke.yaml
+```
+
+这个独立配置只朗读两条中英文示例，默认单卡。正式大批量任务继续使用根目录 `config.yaml`，填写自己的 `input.path`。
+
 推荐 JSONL，一行一条原始文本：
 
 ```json

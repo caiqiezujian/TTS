@@ -1,2 +1,5 @@
 -r requirements.txt
 pytest>=8.3,<9
+# Public reference downloader integration tests (local HTTP and ZIP ranges).
+requests>=2.32.3,<3
+scipy>=1.13.1,<2
