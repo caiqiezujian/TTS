@@ -6,12 +6,14 @@
 
 ### 用逐句 TTS 拼接语种切换音频
 
-先在 `splice_codeswitch.py` 顶部填写四个路径：`ORIGINAL_JSONL` 是完整时间戳标注，`TRANSLATIONS_JSONL` 是翻译清单，`TTS_AUDIO_DIR` 是逐句 TTS 目录，`OUTPUT_AUDIO_DIR` 是新 WAV 目录。默认 TTS 目录取自项目 `config.yaml` 的输出配置。首次使用安装 CPU 依赖，然后在仓库根目录运行脚本。
+先在 `splice_codeswitch.py` 顶部填写四个路径：`ORIGINAL_JSONL` 是完整时间戳标注，`TRANSLATIONS_JSONL` 是翻译清单，`TTS_AUDIO_DIR` 默认是 `/data/TTS`，`OUTPUT_AUDIO_DIR` 是新 WAV 目录。首次使用安装 CPU 依赖，然后在仓库根目录运行脚本。
 
 ```bash
 python -m pip install -r codeswitch/requirements.txt
 python splice_codeswitch.py
 ```
+
+按源语种和文件名匹配。例如源音频为 `/original/meeting.wav`、句子的 `languages` 为 `["de"]` 时，即使译成中文，第 1 句也取 `/data/TTS/de/meeting_text1.wav`，第 2 句取 `/data/TTS/de/meeting_text2.wav`。脚本只查看对应语种目录直接包含的 WAV。子目录中的 WAV、根目录的 WAV 和 TTS 生成时的 manifest 均不参与匹配。
 
 同一条录音的所有匹配句一起编辑，句序取翻译 JSONL 的原始顺序，从 1 开始。切点使用原音频内的 `start_ms`、`end_ms`。每个源语种默认按匹配到原始记录和 TTS 的句数，给插入式分配约八分之一，其余用替换式。同一条录音使用一种方式。脚本顶部的 `QUOTA_UNIT = "tts"` 可改为 `"rows"` 以按原录音条数分配。并发线程数 `WORKERS` 默认为 4，随机种子 `SEED` 默认为 42。终端分别统计各语种实际生成的录音数和使用的 TTS 数。
 

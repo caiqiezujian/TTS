@@ -20,7 +20,7 @@ from codeswitch.plan import assign_modes, canonical_language, load_jobs
 # 运行前在这里填写服务器路径，然后在仓库根目录运行 python splice_codeswitch.py。
 ORIGINAL_JSONL = Path("/data/datasets/timestamped.jsonl")       # recast_1s 之前的完整时间戳标注
 TRANSLATIONS_JSONL = Path("/data/datasets/translations.jsonl")  # 含 sentences 和译文的 JSONL
-TTS_AUDIO_DIR = Path("/data/data_process/yb/multilingual_asr/data/TTS-translations")
+TTS_AUDIO_DIR = Path("/data/TTS")  # 只读 源语种/原音频名_textN.wav，如 de/clip_text1.wav
 OUTPUT_AUDIO_DIR = Path("/data/augmented/codeswitch_wavs")      # 新 WAV 目录
 WORKERS = 4
 SEED = 42

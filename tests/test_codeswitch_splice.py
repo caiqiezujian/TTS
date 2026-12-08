@@ -19,6 +19,21 @@ class SpliceTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
 
+    def translation(self, source, language="de", sentence_count=1):
+        sentences = [{"start_ms": n * 100, "end_ms": n * 100 + 50, "languages": [language],
+                      "text_translated": f"译文{n}"} for n in range(1, sentence_count + 1)]
+        return {"audio": source, "translation_lang": "zh", "sentences": sentences}
+
+    def plan(self, rows, wavs):
+        tts_dir = self.root / "tts"
+        for relative in wavs:
+            clip = tts_dir / relative
+            clip.parent.mkdir(parents=True, exist_ok=True)
+            sf.write(clip, np.zeros(80, dtype=np.int16), 8000)
+        translations = self.root / "translations.jsonl"
+        translations.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+        return load_jobs(translations, tts_dir)
+
     def test_two_edits_preserve_samples_and_map_local_alignment(self):
         source = self.root / "talk.wav"
         rate = 16000
@@ -75,25 +90,60 @@ class SpliceTests(unittest.TestCase):
                 self.assertEqual(mapped_peak, (second_offset_ms + 25) * 16)
 
     def test_missing_middle_tts_keeps_original_sentence_indices(self):
-        tts_dir = self.root / "tts"
-        tts_dir.mkdir()
-        for index in (1, 3):
-            sf.write(tts_dir / f"talk_text{index}.wav", np.zeros(80, dtype=np.int16), 8000)
-        translations = self.root / "translations.jsonl"
-        sentences = [{"start_ms": n * 100, "end_ms": n * 100 + 50, "text": f"Teil {n}",
-                      "languages": ["de"], "speaker": "spk1", "text_translated": f"译文{n}"}
-                     for n in (1, 2, 3)]
-        row = {"audio": "data/talk.wav", "translation_lang": "zh",
-               "audio_duration_ms": 1000, "sentences": sentences}
-        translations.write_text(json.dumps(row, ensure_ascii=False) + "\n", encoding="utf-8")
-
-        jobs, issues = load_jobs(translations, tts_dir)
+        row = self.translation("data/talk.wav", sentence_count=3)
+        jobs, issues = self.plan([row], ["de/talk_text1.wav", "de/talk_text3.wav"])
         self.assertEqual(len(jobs), 1)
         self.assertEqual(jobs[0]["source_audio"], row["audio"])
         self.assertEqual([(edit["sentence_index"], edit["text_translated"], Path(edit["tts_audio"]).name)
                           for edit in jobs[0]["edits"]],
                          [(1, "译文1", "talk_text1.wav"), (3, "译文3", "talk_text3.wav")])
         self.assertEqual([issue["sentence_index"] for issue in issues], [2])
+
+    def test_same_filename_is_scoped_to_source_language(self):
+        german = self.translation("recordings/a/talk.wav", "de")
+        french = self.translation("recordings/b/talk.wav", "fr")
+        jobs, issues = self.plan([german, french],
+                                 ["de/talk_text1.wav", "fr/talk_text1.wav", "zh/talk_text1.wav"])
+        self.assertEqual(issues, [])
+        tts_dir = self.root / "tts"
+        self.assertEqual({job["source_audio"]: Path(job["edits"][0]["tts_audio"]) for job in jobs},
+                         {german["audio"]: tts_dir / "de/talk_text1.wav",
+                          french["audio"]: tts_dir / "fr/talk_text1.wav"})
+
+    def test_root_nested_and_other_language_wavs_are_ignored(self):
+        row = self.translation("recordings/talk.wav", sentence_count=4)
+        jobs, issues = self.plan([row], ["talk_text1.wav", "de/archive/talk_text2.wav",
+                                         "fr/talk_text3.wav", "zh/talk_text4.wav"])
+        self.assertEqual(jobs, [])
+        self.assertCountEqual([issue["sentence_index"] for issue in issues], [1, 2, 3, 4])
+
+    def test_manifest_cannot_reject_a_matching_name_or_supply_a_different_one(self):
+        row = self.translation("recordings/talk.wav", sentence_count=2)
+        directory = self.root / "tts/de"
+        directory.mkdir(parents=True)
+        manifest_rows = [
+            {"source_audio": row["audio"], "sentence_index": 1, "status": "failed",
+             "audio": "talk_text1.wav"},
+            {"source_audio": row["audio"], "sentence_index": 2, "status": "success",
+             "audio": "renamed.wav"},
+        ]
+        (directory / "manifest.jsonl").write_text(
+            "".join(json.dumps(item) + "\n" for item in manifest_rows), encoding="utf-8")
+        jobs, issues = self.plan([row], ["de/talk_text1.wav", "de/renamed.wav"])
+        self.assertEqual(len(jobs), 1)
+        self.assertEqual([(e["sentence_index"], Path(e["tts_audio"])) for e in jobs[0]["edits"]],
+                         [(1, directory / "talk_text1.wav")])
+        self.assertEqual([issue["sentence_index"] for issue in issues], [2])
+
+    def test_same_filename_within_source_language_is_ambiguous(self):
+        first = self.translation("recordings/a/talk.wav")
+        second = self.translation("recordings/b/talk.wav")
+        jobs, issues = self.plan([first, second], ["de/talk_text1.wav"])
+        self.assertEqual(jobs, [])
+        self.assertCountEqual([issue["source_audio"] for issue in issues], [first["audio"], second["audio"]])
+        for issue in issues:
+            self.assertEqual(issue["sentence_index"], 1)
+            self.assertIn("ambiguous", issue["reason"])
 
     def test_quota_counts_matching_tts_per_language_and_keeps_recordings_together(self):
         jobs = []
