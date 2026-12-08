@@ -31,6 +31,7 @@ seed: 42
 runtime:
   workers: 8
   progress_every: 100
+  progress_interval_seconds: 5
 ```
 
 把 `background.root` 改成自己的背景音文件夹即可使用更多素材。仓库默认值 `./backgrounds` 指向随代码提供的 20 条录音，仅作为可直接使用的素材库，程序不限制背景素材数量。
@@ -59,6 +60,20 @@ python3 add_back/run.py --config add_back/config.yaml \
 ```
 
 如果现有环境缺少 CPU 依赖，执行 `python3 -m pip install -r add_back/requirements.txt`。无需重新创建虚拟环境；这个需求文件不包含 vLLM、PyTorch 或 CUDA。
+
+### 运行进度与启动等待
+
+脚本启动即打印 `[startup]`，随后显示配置读取、输入扫描 `[scan-input]`、背景扫描 `[scan-background]`、续跑校验 `[resume]`、启动进程 `[workers]`、混音 `[mixing]` 和完成 `[finish]`。扫描日志包含已检查数量和当前文件/目录；混音日志包含完成数量、失败数、吞吐、距上次完成的时间和最早尚未完成的文件。
+
+`runtime.progress_interval_seconds` 默认 5 秒。即使正在等待一个音频读取、SHA256 校验或首个工作进程返回，主进程也会定时报告当前状态；完成第一条、每 `progress_every` 条和全部完成时额外打印。心跳日志只说明主进程仍在运行，不表示当前文件已经处理完；长期停留在同一个文件且计数不变时，可用日志中的路径进一步排查磁盘或该文件。
+
+过程日志写到 stderr 并立即刷新，`--dry-run` 的 stdout 仍是一份可解析的 JSON。保存完整运行日志可用：
+
+```bash
+python3 -u add_back/run.py --config add_back/config.yaml 2>&1 | tee add_back.log
+```
+
+旧配置不添加 `progress_interval_seconds` 也默认每 5 秒报告。修改打印频率不会改变音频结果或续跑指纹；此次日志更新可以继续使用本版已有的输出目录。
 
 ## 2. 任意嵌套背景目录与短素材拼接
 

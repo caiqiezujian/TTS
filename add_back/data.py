@@ -43,6 +43,10 @@ def validate(config):
         value = config["runtime"].get(field)
         if not isinstance(value, int) or isinstance(value, bool) or value < 1:
             raise ValueError(f"runtime.{field} must be a positive integer")
+    interval = _number(config["runtime"].get("progress_interval_seconds", 5.0),
+                       "runtime.progress_interval_seconds", 0)
+    if interval == 0:
+        raise ValueError("runtime.progress_interval_seconds must be greater than zero")
     for section, field in (("input", "recursive"), ("output", "resume")):
         if not isinstance(config[section].get(field), bool):
             raise ValueError(f"{section}.{field} must be true or false")
@@ -147,9 +151,13 @@ def _overlap(first, second):
     return first == second or first in second.parents or second in first.parents
 
 
-def _files(root, extensions, recursive=True, excluded=(), include_hidden=False):
+def _files(root, extensions, recursive=True, excluded=(), include_hidden=False, on_directory=None):
     excluded = {name.casefold() for name in excluded}
+    if on_directory is not None:
+        on_directory(root)
     for parent, dirs, files in os.walk(root, followlinks=False):
+        if on_directory is not None:
+            on_directory(parent)
         dirs[:] = sorted(name for name in dirs if recursive and (include_hidden or not name.startswith("."))
                          and name.casefold() not in excluded and not (Path(parent) / name).is_symlink())
         for name in sorted(files):
@@ -160,6 +168,10 @@ def _files(root, extensions, recursive=True, excluded=(), include_hidden=False):
             if root not in resolved.parents:
                 raise ValueError(f"Audio symlink escapes its configured directory: {path}")
             yield path
+        if on_directory is not None:
+            # os.walk may spend time discovering the next directory. Do not
+            # leave the last completed file looking like a blocked header read.
+            on_directory(parent)
 
 
 def audio_identity(path):
@@ -181,12 +193,23 @@ def unchanged(identity):
         raise ValueError(f"Audio changed after planning; restart with a new output directory: {path}")
 
 
-def prepare(config):
+def prepare(config, progress=None):
+    """Build a deterministic plan, optionally reporting the current scan work.
+
+    The callback receives ``(stage, message, force=False)``; throttling and
+    heartbeat output belong to its caller. Planning remains silent by default.
+    """
+    def report(stage, message, force=False):
+        if progress is not None:
+            progress(stage, message, force=force)
+
+    report("plan", "validating input/background/output directories", force=True)
     validate(config)
     source = Path(config["input"]["dir"]).resolve()
     background = Path(config["background"]["root"]).resolve()
     output = Path(config["output"]["dir"]).resolve()
     for name, path in (("input.dir", source), ("background.root", background)):
+        report("plan", f"checking {name}: {path}")
         if not path.is_dir():
             extra = "; set background.root to your existing background audio directory" if name == "background.root" else ""
             raise ValueError(f"{name} does not exist or is not a directory: {path}{extra}")
@@ -196,7 +219,13 @@ def prepare(config):
         raise ValueError(f"output.dir is not a directory: {output}")
     records, seen = [], set()
     settings = config["input"]
-    for path in _files(source, {x.lower() for x in settings["extensions"]}, settings["recursive"], settings["exclude_dirs"]):
+    report("scan-input", f"starting recursive={settings['recursive']}; root: {source}", force=True)
+
+    def input_directory(parent):
+        report("scan-input", f"indexed {len(records)} audio files; discovering directory: {parent}")
+
+    for path in _files(source, {x.lower() for x in settings["extensions"]}, settings["recursive"],
+                       settings["exclude_dirs"], on_directory=input_directory if progress is not None else None):
         relative = path.relative_to(source).as_posix()
         destination = Path(relative).with_suffix(".wav").as_posix()
         if Path(destination).parts[0].casefold() in {"manifest.jsonl", "summary.json"}:
@@ -205,8 +234,10 @@ def prepare(config):
         if key in seen:
             raise ValueError(f"Duplicate output filename after conversion to WAV: {destination}")
         seen.add(key)
+        report("scan-input", f"indexed {len(records)} audio files; reading header: {path}")
         records.append({"id": digest(relative)[:24], "relative_input": relative,
                         "relative_output": destination, **audio_identity(path)})
+    report("scan-input", f"complete; indexed {len(records)} audio files; root: {source}", force=True)
     if not records:
         raise ValueError("No supported input audio files found (check input.extensions/exclude_dirs/recursive)")
     pools = {}
@@ -215,13 +246,25 @@ def prepare(config):
         if value["weight"] <= 0:
             continue
         folder = background if recursive_pool else background / name
+        report("scan-background", f"starting pool={name}; root: {folder}", force=True)
         if not folder.is_dir():
             raise ValueError(f"Enabled background category is missing: {folder}")
-        pools[name] = [audio_identity(path) for path in _files(folder, AUDIO_EXTENSIONS,
-                                                             include_hidden=recursive_pool)]
+        rows = []
+        pools[name] = rows
+
+        def background_directory(parent):
+            report("scan-background", f"pool={name}; indexed {len(rows)} audio files; discovering directory: {parent}")
+
+        for path in _files(folder, AUDIO_EXTENSIONS, include_hidden=recursive_pool,
+                           on_directory=background_directory if progress is not None else None):
+            report("scan-background", f"pool={name}; indexed {len(rows)} audio files; reading header: {path}")
+            rows.append(audio_identity(path))
+        report("scan-background", f"complete; pool={name}; indexed {len(rows)} audio files; root: {folder}", force=True)
         if not pools[name]:
             label = "Background folder" if recursive_pool else "Enabled background category"
             raise ValueError(f"{label} contains no audio: {folder}")
+    report("plan", f"building fingerprint for {len(records)} inputs and {sum(len(rows) for rows in pools.values())} backgrounds", force=True)
     fingerprint = digest({"version": VERSION, "seed": config["seed"], "records": records,
                           "background": config["background"], "pools": pools, "peak": config["output"]["peak"]})
+    report("plan", "complete; audio scan and fingerprint ready", force=True)
     return {"fingerprint": fingerprint, "records": records, "pools": pools}
