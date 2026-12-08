@@ -22,14 +22,14 @@
 
 [vLLM 0.18.0](https://pypi.org/project/vllm/0.18.0/) 与 [vLLM-Omni 0.18.0](https://pypi.org/project/vllm-omni/0.18.0/) 均声明 `Python >=3.10,<3.14`。3.12 是先前 GSPO 容器使用的版本，不是 TTS 必须使用的唯一版本。该范围表示依赖声明与主要 wheel 的支持范围，不表示本项目已在全部 Python 版本上完成 GPU 实测；实际环境仍须通过安装检查与试合成。
 
-沿用 FLEX-GSPO 的环境创建方式：**在此前使用的训练 Docker 内，用容器的 `/usr/local/bin/python3` 和 `--system-site-packages` 显式创建环境**。依据为 `FLEX/FLEX-GSPO/docx/GSPO_v4_新格式数据_完整运行指南.md` 第 2 节。旧指南示例使用 `vens`，这里按当前目录统一使用 `/data/yb/venvs`。
+沿用 FLEX-GSPO 的环境创建方式：**在计划运行 TTS 的 GPU 容器内，用当前 `python3` 和 `--system-site-packages` 显式创建环境**。可以使用现有 `Flex_web` 容器，无需为 TTS 更换容器。GSPO 的历史指南见 `FLEX/FLEX-GSPO/docx/GSPO_v4_新格式数据_完整运行指南.md` 第 2 节；解释器路径以当前容器为准，不能照搬历史镜像中的路径。当前目录统一使用 `/data/yb/venvs`。
 
-先进入训练容器，在挂载的 TTS 项目目录操作。如果激活了 Conda base，先 `conda deactivate`。使用容器中 Python 3.10–3.13 的解释器；如果 `python3` 已指向它，下面创建命令也可直接写 `python3 -m venv --system-site-packages ...`。**以下创建和安装命令只用于首次准备，已有可用 TTS 环境时跳过这两步，只激活。**
+先进入实际用于推理的 GPU 容器，在挂载的 TTS 项目目录操作。如果激活了 Conda base，先 `conda deactivate`。使用容器中 Python 3.10–3.13 的解释器；用户提供的 `Flex_web` 检查结果为 `/usr/bin/python3`、Python 3.12.12，满足版本范围。**以下创建和安装命令只用于首次准备，已有可用 TTS 环境时跳过这两步，只激活。**
 
 ```bash
 mkdir -p /data/yb/venvs
 
-/usr/local/bin/python3 -m venv \
+python3 -m venv \
   --system-site-packages \
   /data/yb/venvs/qwen3-tts
 
