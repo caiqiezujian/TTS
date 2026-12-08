@@ -18,20 +18,29 @@
 | PyTorch / torchaudio | 2.10.0 |
 | Transformers | 4.57.6 |
 
-完整约束见 `requirements-gpu.txt`。使用 [vLLM-Omni v0.18.0](https://github.com/vllm-project/vllm-omni/releases/tag/v0.18.0) 的 API 和 stage config 格式，不能直接换成其他版本。`scripts/setup_env.sh` 安装到 `TTS_VENV` 指定的环境，未指定时使用项目 `.venv`。实际安装依赖保存在该环境的 `installed-lock.txt`；脚本会执行 `pip check`、CUDA 张量运算和 Qwen3-TTS API 导入检查。
+完整约束见 `requirements-gpu.txt`。使用 [vLLM-Omni v0.18.0](https://github.com/vllm-project/vllm-omni/releases/tag/v0.18.0) 的 API 和 stage config 格式，不能直接换成其他版本。`scripts/setup_env.sh` 只安装到明确选中的已有 venv，不创建或重建环境。实际安装依赖保存在该环境的 `installed-lock.txt`；脚本会执行 `pip check`、CUDA 张量运算和 Qwen3-TTS API 导入检查。
 
-把整个 `TTS` 文件夹复制到 Linux 服务器，然后在该目录执行：
+沿用 FLEX-GSPO 的环境创建方式：**在此前使用的训练 Docker 内，用容器的 `/usr/local/bin/python3` 和 `--system-site-packages` 显式创建环境**。依据为 `FLEX/FLEX-GSPO/docx/GSPO_v4_新格式数据_完整运行指南.md` 第 2 节。旧指南示例使用 `vens`，这里按当前目录统一使用 `/data/yb/venvs`。
+
+先进入训练容器，在挂载的 TTS 项目目录操作。如果激活了 Conda base，先 `conda deactivate`。容器中的 `/usr/local/bin/python3` 应为 Python 3.12。**以下创建和安装命令只用于首次准备，已有可用 TTS 环境时跳过这两步，只激活。**
 
 ```bash
-export TTS_VENV=/data/yb/venvs/qwen3-tts
+mkdir -p /data/yb/venvs
+
+/usr/local/bin/python3 -m venv \
+  --system-site-packages \
+  /data/yb/venvs/qwen3-tts
+
+source /data/yb/venvs/qwen3-tts/bin/activate
+python3 -c "import sys; print('Python:', sys.executable); print('Version:', sys.version)"
+
 bash scripts/setup_env.sh
-source "$TTS_VENV/bin/activate"
-python run.py --check-env
+python3 run.py --check-env
 ```
 
-环境统一放在 `/data/yb/venvs` 即可，不要求放在项目目录。安装脚本在目标目录不存在时创建 Python 3.12 venv，已有环境则在原位置安装固定依赖；只需首次准备或更新依赖时执行。不要把 `TTS_VENV` 指向仍被其他项目依赖的不同版本环境，否则安装会改变那个环境的包版本。
+`--system-site-packages` 让新环境可见容器已有的底层包；它依赖创建环境的容器 Python，不能在宿主机直接激活后当作独立环境。这里只沿用 GSPO 的创建方式：TTS 的 vLLM/Transformers 目标版本与 GSPO 不同，安装脚本会在 TTS venv 中安装固定依赖，本地包优先于继承包。不要在已有 `flex-gspo-online` 环境中运行 TTS 安装脚本。`pip check` 会检查继承包与本地包的依赖关系，GPU/API 检查仍需在目标容器中实际通过。
 
-后续运行只需激活已准备的环境，或执行 `TTS_VENV=/data/yb/venvs/qwen3-tts bash run.sh`。启动脚本按 `TTS_PYTHON`、`TTS_VENV/bin/python`、已激活 venv 的 `$VIRTUAL_ENV/bin/python`、项目 `.venv/bin/python` 的顺序选择解释器。安装脚本仍以 `TTS_VENV` 为准，不会仅因激活了其他环境而往其中安装。已有兼容环境时可直接运行 `python run.py --check-env`，无需重复创建。
+后续在同一类容器内激活已准备的环境，或执行 `TTS_VENV=/data/yb/venvs/qwen3-tts bash run.sh`。安装和启动脚本均按 `TTS_PYTHON`、`TTS_VENV/bin/python`、已激活 venv 的 `$VIRTUAL_ENV/bin/python` 的顺序选择解释器；启动脚本最后还兼容项目 `.venv/bin/python`。安装脚本在没有选择环境、环境缺失或指向基础 Python 时明确失败，不会另建环境。激活新环境前，应清除先前指向其他环境的 `TTS_PYTHON` / `TTS_VENV`，或将它们更新为当前 TTS 环境。`python3 run.py --check-env` 仅显示版本和 GPU 清单，不代替实际试合成。
 
 服务器需提供 Python 3.12、venv、glibc >= 2.31 和兼容安装 wheel 的 NVIDIA 驱动。检查脚本显示的 Torch CUDA build 与 CUDA 运算结果，不能仅根据系统 `nvcc` 版本判断。首次联网下载依赖/模型；模型放在本地后可直接使用本地路径进行推理。
 
