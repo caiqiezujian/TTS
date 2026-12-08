@@ -24,7 +24,7 @@ fi
 "${TTS_PYTHON_BIN}" - <<'PY'
 import sys, platform
 assert sys.prefix != sys.base_prefix, 'Refusing base Python; activate the prepared TTS venv'
-assert sys.version_info[:2] == (3, 12), 'Python 3.12 is required'
+assert (3, 10) <= sys.version_info[:2] < (3, 14), 'Pinned vLLM/vLLM-Omni require Python >=3.10,<3.14'
 libc, version = platform.libc_ver()
 assert libc == 'glibc' and tuple(map(int, version.split('.')[:2])) >= (2, 31), 'vLLM 0.18.0 prebuilt wheel requires glibc >= 2.31'
 print('Install interpreter:', sys.executable)

@@ -59,8 +59,8 @@ def main(argv=None):
         return 0
     if platform.system() != "Linux":
         raise RuntimeError("GPU inference requires Linux. On this machine use --dry-run or run the CPU tests.")
-    if sys.version_info < (3, 10):
-        raise RuntimeError("GPU inference requires Python >= 3.10; use scripts/setup_env.sh")
+    if not (3, 10) <= sys.version_info[:2] < (3, 14):
+        raise RuntimeError("Pinned vLLM/vLLM-Omni require Python >=3.10,<3.14; use scripts/setup_env.sh")
     for package in ("vllm", "vllm-omni"):
         try:
             version = importlib.metadata.version(package)

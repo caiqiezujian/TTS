@@ -1,4 +1,4 @@
-# Linux x86_64, Python 3.12. Keep this isolated from OmniCommit's old stack.
+# Linux x86_64, Python >=3.10,<3.14. Keep this isolated from OmniCommit's old stack.
 # Release pairing: https://github.com/vllm-project/vllm-omni/releases/tag/v0.18.0
 vllm==0.18.0
 vllm-omni==0.18.0

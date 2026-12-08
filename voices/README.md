@@ -24,7 +24,7 @@ python3 -m venv /data/yb/venvs/tts-voices
 /data/yb/venvs/tts-voices/bin/python scripts/download_public_voices.py --verify-only
 ```
 
-环境目录可自定义，已有对应准备环境时不必再次创建。Windows 本地准备时仍可用项目中的 `.venv-voices\Scripts\python.exe`。准备环境支持 Python 3.9–3.12；GPU 推理使用独立的 Python 3.12 环境，例如 `/data/yb/venvs/qwen3-tts`。如果直接把已经准备好的 `voices` 目录复制到服务器，则不需要再创建下载环境或重新下载。
+环境目录可自定义，已有对应准备环境时不必再次创建。Windows 本地准备时仍可用项目中的 `.venv-voices\Scripts\python.exe`。准备环境的固定 NumPy/SciPy 组合支持 Python 3.9–3.12；GPU 推理的依赖声明支持 Python 3.10–3.13，使用独立环境，例如 `/data/yb/venvs/qwen3-tts`。这两套依赖分别管理。如果直接把已经准备好的 `voices` 目录复制到服务器，则不需要再创建下载环境或重新下载。
 
 下载器读取 `public_voices.lock.json`，核对原始音频哈希，转换为 24 kHz、单声道、PCM16 WAV，并核对转换后的锁定哈希。已经正确下载的文件直接跳过；现有文件不匹配时报告冲突，不覆盖用户自行更换的录音。`--verify-only` 不访问网络。
 
