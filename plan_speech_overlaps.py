@@ -1,0 +1,38 @@
+"""第一步。在预重铸时间戳 JSONL 中寻找跨语种重叠位置，输出匹配 JSON。"""
+from pathlib import Path
+
+from codeswitch.overlap import atomic_json, plan
+
+
+# 修改这里的绝对路径即可，不需要命令行参数。
+SOURCE_JSONL = Path("/data/datasets/timestamped.jsonl")
+MATCH_JSON = Path("/data/augmented/speech_overlap/matches.json")
+
+# 键的顺序是（前景语种，底轨语种）。每对语种两个方向合计 2000 条。
+DIRECTION_TARGETS = {
+    ("zh", "en"): 1000, ("en", "zh"): 1000,
+    ("zh", "ko"): 1000, ("ko", "zh"): 1000,
+    ("en", "ko"): 1000, ("ko", "en"): 1000,
+}
+SEED = 42
+SAMPLED_RECORDINGS_PER_LANGUAGE = 2500
+LIMITS = {
+    "duration_ms": [3000, 7000],        # 允许其中任意可对齐的整数毫秒长度
+    "edge_padding_ms": 250,             # 窗首、窗尾最多各带多长的标注间隙
+    "min_simultaneous_fraction": 0.50,  # 双轨标注语音交集占整个窗口的比例
+    "max_resume_gap_ms": 1000,          # 底轨下一段起声最晚距重叠结束 1 秒
+    "resume_window_ms": 4000,
+    "min_resume_speech_ms": 2000,       # 后面 4 秒内至少 2 秒底轨有语音标注
+}
+
+
+def main():
+    if SOURCE_JSONL.resolve() == MATCH_JSON.resolve():
+        raise ValueError("匹配清单不能覆盖输入 JSONL")
+    manifest = plan(SOURCE_JSONL, DIRECTION_TARGETS, SEED, SAMPLED_RECORDINGS_PER_LANGUAGE, LIMITS)
+    atomic_json(MATCH_JSON, manifest)
+    print(f"匹配 {len(manifest['matches'])} 对。各方向缺额见 directions，源记录异常见 source_issues。{MATCH_JSON}")
+
+
+if __name__ == "__main__":
+    main()
