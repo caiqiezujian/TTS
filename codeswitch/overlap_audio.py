@@ -11,7 +11,8 @@ import tempfile
 
 import numpy as np
 import soundfile as sf
-from scipy.signal import resample_poly
+from scipy.ndimage import minimum_filter1d
+from scipy.signal import butter, resample_poly, sosfilt
 
 from .annotation_map import _read, _select, _separator, _stamp
 from .audio import _frame, _write_original
@@ -99,7 +100,95 @@ def stamps_for(pieces):
     return stamps
 
 
-def render_match(dataset, match, dest, sir_db, resume_ms, version=1):
+def place_spoken_window(hidden, overlay, a, b, c, d, rate, frate):
+    """Fit the voiced foreground inside the planned window without splitting a base word."""
+    leaves = [v for u in overlay for v in u.children or [u] if any(t.strip() for _, _, t in v.parts)]
+    first, last = min(v.start for v in leaves), max(v.end for v in leaves)
+
+    def offset(frame):
+        return b - a if frame == d else min(b - a, ((frame - c) * rate * 2 + frate) // (2 * frate))
+
+    preferred = a + offset(first)
+    length = offset(last) - offset(first)
+    if length < 1:
+        raise ValueError("foreground speech is shorter than one output sample")
+    # Usually both nominal cuts already fit. If one bisects a word, move the
+    # foreground by the smallest amount allowed by its unused edge padding.
+    intervals = [(v.start, v.end) for u in hidden for v in u.children or [u]]
+    starts = {preferred, a, b - length}
+    for left, right in intervals:
+        starts.update((left, right, left - length, right - length))
+    for start in sorted(starts, key=lambda x: (abs(x - preferred), x)):
+        end = start + length
+        if a <= start and end <= b and not any(l < start < r or l < end < r for l, r in intervals):
+            return start, end, first, last
+    raise ValueError("foreground speech edges cannot be placed without splitting a base speech span")
+
+
+def mix_dominant_speech(bg, voice, base_speech, front_speech, rate, sir_db):
+    """Keep a quiet, muffled bed. All processing is confined to this window."""
+    mask = base_speech & front_speech
+    if not mask.any():
+        raise ValueError("no simultaneous annotated speech on the sample grid")
+    cutoff = min(1500.0, rate * 0.45)
+    bed = sosfilt(butter(2, cutoff, fs=rate, output="sos"), bg, axis=0)
+    rms_f = np.sqrt(np.mean(voice[mask] ** 2))
+    rms_b = np.sqrt(np.mean(bed[mask] ** 2))
+    if min(rms_b, rms_f) < 1e-6:
+        raise ValueError("an annotated overlapping voice is silent")
+    ratio = 10 ** (sir_db / 20)
+    static_gain = min(1.0, rms_f / (ratio * rms_b))
+
+    # Look ahead one block for stressed syllables. The fixed gain ceiling
+    # prevents the base from swelling up between foreground words.
+    hop = max(1, round(rate * 0.050))
+    starts = np.arange(0, len(bg), hop)
+    lengths = np.diff(starts, append=len(bg))
+
+    def block_rms(signal):
+        energy = np.mean(signal ** 2, axis=1)
+        return np.sqrt(np.add.reduceat(energy, starts) / lengths)
+
+    fg_level, bg_level = block_rms(voice), block_rms(bed)
+    gains = np.minimum(static_gain, np.maximum(fg_level, 0.12 * rms_f) /
+                       (ratio * np.maximum(bg_level, 1e-12)))
+    positions = np.arange(len(bg))
+    gains = np.interp(positions, starts + (lengths - 1) / 2,
+                      minimum_filter1d(gains, 3, mode="nearest"))
+
+    # If only the background talks for a long stretch it would be audible
+    # without a target, even if the average mix ratio looked right.
+    base_occupancy = np.add.reduceat(base_speech, starts) / lengths
+    exposed = (base_occupancy >= 0.5) & (bg_level > rms_b * 0.25) & (fg_level < rms_f * 0.06)
+    run = 0
+    for active, count in zip(exposed, lengths):
+        run = run + count if active else 0
+        if run >= 0.5 * rate:
+            raise ValueError("background speech exposed during a foreground pause of at least 500 ms")
+
+    background = gains[:, None] * bed
+    common_gain = min(1.0, 0.99 / max(float(np.max(np.abs(voice + background))), 1e-12))
+    fade = np.minimum(1.0, np.minimum(positions, positions[::-1]) / max(1, round(rate * 0.005)))[:, None]
+    front = voice * (fade * common_gain)
+    background = background * (fade * common_gain) + bg * (1.0 - fade)
+    # Evaluate the residual under speech, excluding the brief crossover to the
+    # original waveform (which could otherwise hide an inaudible interior).
+    interior = mask & (fade[:, 0] == 1.0)
+    if not interior.any():
+        raise ValueError("too little joint speech to measure the mix")
+    energy_b = np.mean(background[interior] ** 2)
+    energy_f = np.mean(front[interior] ** 2)
+    if min(energy_b, energy_f) <= 0:
+        raise ValueError("an overlapping voice has no remaining signal")
+    achieved = 10 * math.log10(energy_f / energy_b)
+    if achieved > sir_db + 8:
+        raise ValueError(f"background too weak to retain as interference ({achieved:.1f} dB)")
+    return front + background, dict(background_gain=float(static_gain), mix_gain=common_gain,
+                                    background_lowpass_hz=cutoff, target_sir_db=sir_db,
+                                    achieved_sir_db=round(achieved, 3))
+
+
+def render_match(dataset, match, dest, sir_db, resume_ms, version=1, limits=None):
     base, front = match["base"], match["foreground"]
     duration = match["duration_ms"]
     if (base["end_ms"] - base["start_ms"] != duration or front["end_ms"] - front["start_ms"] != duration
@@ -108,15 +197,21 @@ def render_match(dataset, match, dest, sir_db, resume_ms, version=1):
     if dest.resolve() in (Path(base["audio"]).resolve(), Path(front["audio"]).resolve()):
         raise ValueError("destination collides with a source recording")
     with sf.SoundFile(base["audio"]) as bed, sf.SoundFile(front["audio"]) as fg:
-        row, units, hidden, a, b = read_input(dataset, base, bed, version)
+        row, units, planned_hidden, a, b = read_input(dataset, base, bed, version)
         _, _, overlay, c, d = read_input(dataset, front, fg, version)
         rate, frate = bed.samplerate, fg.samplerate
+        a, b, c, d = place_spoken_window(planned_hidden, overlay, a, b, c, d, rate, frate)
+        hidden = spoken_units(units, a, b)
+        overlay = spoken_units(overlay, c, d)
         before, after = spoken_units(units, 0, a), spoken_units(units, b, bed.frames)
         if not after:
             raise ValueError("missing post-overlap base transcript")
         stop = min(bed.frames, b + round(resume_ms * rate / 1000))
         tail = samples(bed, b, stop)
         tail_mask = union_mask(after, len(tail), lambda n: n - b)
+        if limits and (not tail_mask.any() or np.argmax(tail_mask) * 1000 > limits["max_resume_gap_ms"] * rate
+                       or tail_mask.sum() * 1000 < limits["min_resume_speech_ms"] * rate):
+            raise ValueError("adjusted foreground end does not leave the required base continuation")
         if not tail_mask.any() or np.sqrt(np.mean(tail[tail_mask] ** 2)) < 1e-6:
             raise ValueError("annotated post-overlap base speech is silent")
         bed_ids, fg_ids = {}, {}
@@ -124,7 +219,7 @@ def render_match(dataset, match, dest, sir_db, resume_ms, version=1):
         def fg_index(frame):
             if frame == d:
                 return b - a
-            return ((frame - c) * rate * 2 + frate) // (2 * frate)
+            return min(b - a, ((frame - c) * rate * 2 + frate) // (2 * frate))
 
         def base_ms(frame):
             return frame * 1000 / rate
@@ -154,25 +249,19 @@ def render_match(dataset, match, dest, sir_db, resume_ms, version=1):
         if len(voice) < len(bg):
             voice = np.pad(voice, ((0, len(bg) - len(voice)), (0, 0)))
         voice = voice[:len(bg)]
-        mask = union_mask(hidden, len(bg), lambda n: n - a) & union_mask(overlay, len(bg), fg_index)
-        if not mask.any():
-            raise ValueError("no simultaneous annotated speech on the sample grid")
-        rms_b = np.sqrt(np.mean(bg[mask] ** 2))
-        rms_f = np.sqrt(np.mean(voice[mask] ** 2))
-        if min(rms_b, rms_f) < 1e-6:
-            raise ValueError("an annotated overlapping voice is silent")
-        bg_gain = min(1.0, rms_f / (rms_b * 10 ** (sir_db / 20)))
-        mixed = voice + bg_gain * bg
-        common_gain = min(1.0, 0.99 / max(float(np.max(np.abs(mixed))), 1e-12))
-        mixed *= common_gain
+        base_speech = union_mask(hidden, len(bg), lambda n: n - a)
+        front_speech = union_mask(overlay, len(bg), fg_index)
+        if limits and (base_speech & front_speech).mean() < limits["min_simultaneous_fraction"]:
+            raise ValueError("adjusted foreground placement has insufficient joint speech")
+        mixed, mix_stats = mix_dominant_speech(bg, voice, base_speech, front_speech, rate, sir_db)
         record = dict(audios=[str(dest.resolve())], messages=messages,
                       output=json.dumps(dict(segments=segments, flush=False, error=None),
                                         ensure_ascii=False, separators=(",", ":")),
                       timestamps=stamps, tags=["<|DIRECT|>"] * len(stamps),
                       overlap=dict(match_id=match["id"], base_language=base["language"],
                                    foreground_language=front["language"], start_ms=base_ms(a), end_ms=base_ms(b),
-                                   background_gain=float(bg_gain), mix_gain=common_gain,
-                                   achieved_sir_db=round(20 * math.log10(rms_f / (bg_gain * rms_b)), 3)))
+                                   foreground_start_ms=c * 1000 / frate, foreground_end_ms=d * 1000 / frate,
+                                   **mix_stats))
         # Validate mapped children and transcript together before publishing any WAV.
         _read(record, rate, bed.frames)
         with tempfile.NamedTemporaryFile(dir=dest.parent, suffix=".wav", delete=False) as tmp:
@@ -212,9 +301,9 @@ def build(plan_path, audio_dir, output, errors, sir_db, workers):
             match_id = m["id"]
             if len(match_id) != 24 or any(c not in "0123456789abcdef" for c in match_id):
                 raise ValueError("unexpected match ID")
-            path = audio_dir / f"overlap_{match_id}_sir{sir_db:g}.wav"
+            path = audio_dir / f"overlap_{match_id}_duck1_sir{sir_db:g}.wav"
             return render_match(dataset, m, path, sir_db, manifest["limits"]["resume_window_ms"],
-                                manifest["version"]), None
+                                manifest["version"], manifest["limits"]), None
         except (ValueError, TypeError, IndexError, KeyError, AttributeError, RuntimeError, OSError) as exc:
             return None, dict(id=m["id"], base=m["base"]["audio"], foreground=m["foreground"]["audio"],
                               reason=str(exc))

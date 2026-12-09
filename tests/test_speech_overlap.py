@@ -8,8 +8,9 @@ import numpy as np
 import soundfile as sf
 
 from codeswitch.overlap import Recording, atomic_json, plan, windows
-from codeswitch.overlap_audio import build
+from codeswitch.overlap_audio import build, mix_dominant_speech
 from codeswitch.overlap_candidates import record_languages
+from build_speech_overlaps import FOREGROUND_ADVANTAGE_DB
 from plan_speech_overlaps import DIRECTION_TARGETS, LIMITS
 from tests.test_spliced_annotations import recording, write_jsonl
 
@@ -40,7 +41,8 @@ class SpeechOverlapTests(unittest.TestCase):
     def run_build(self, manifest):
         file = self.root / "matches.json"
         atomic_json(file, manifest)
-        return build(file, self.root / "wav", self.root / "rows.jsonl", self.root / "issues.jsonl", 8, 2)
+        return build(file, self.root / "wav", self.root / "rows.jsonl", self.root / "issues.jsonl",
+                     FOREGROUND_ADVANTAGE_DB, 2)
 
     def test_mix_within_parent_and_resume(self):
         manifest = self.match()
@@ -61,7 +63,67 @@ class SpeechOverlapTests(unittest.TestCase):
         np.testing.assert_array_equal(mixed[:25600], original[:25600])
         np.testing.assert_array_equal(mixed[97600:], original[97600:])
         self.assertFalse(np.array_equal(mixed[25600:97600], original[25600:97600]))
-        self.assertAlmostEqual(row["overlap"]["achieved_sir_db"], 8, places=3)
+        self.assertGreaterEqual(row["overlap"]["achieved_sir_db"], FOREGROUND_ADVANTAGE_DB - 0.2)
+        self.assertLess(row["overlap"]["achieved_sir_db"], FOREGROUND_ADVANTAGE_DB + 8)
+
+    def test_background_accent_is_muffled_but_remains_in_mix(self):
+        rate = 16000
+        t = np.arange(rate * 2) / rate
+        # Separate channels let the test measure each contribution in the actual mix.
+        accent = np.where((t >= 1) & (t < 1.3), 3.0, 1.0)
+        base = 0.08 * accent * (np.sin(2*np.pi*300*t) + np.sin(2*np.pi*4000*t))
+        speech = np.where((t >= 1) & (t < 1.3), 0.06, 0.18) * np.sin(2*np.pi*530*t)
+        bg, fg = np.column_stack([base, t*0]), np.column_stack([t*0, speech])
+        active = np.ones(len(t), bool)
+        mix, stats = mix_dominant_speech(bg, fg, active, active, rate, FOREGROUND_ADVANTAGE_DB)
+        self.assertTrue(np.isfinite(mix).all())
+        for left, right in ((0.3, 0.5), (1.05, 1.25)):
+            residual, main = mix[int(left*rate):int(right*rate)].T
+            ratio = 10*np.log10(np.mean(main**2)/np.mean(residual**2))
+            self.assertGreaterEqual(ratio, FOREGROUND_ADVANTAGE_DB - 1)
+            self.assertLess(ratio, FOREGROUND_ADVANTAGE_DB + 10)
+            spectrum = np.abs(np.fft.rfft(residual))
+            self.assertLess(spectrum[800], 0.20 * spectrum[60])
+        self.assertGreaterEqual(stats["achieved_sir_db"], FOREGROUND_ADVANTAGE_DB - 1)
+
+    def test_pause_and_extremely_weak_base_are_reported(self):
+        rate = 16000
+        bg = np.full((rate*2, 1), 0.2)
+        voice = np.full_like(bg, 0.1)
+        active = np.ones(len(bg), bool)
+        with self.assertRaisesRegex(ValueError, "too weak"):
+            mix_dominant_speech(bg * 0.0001, voice, active, active, rate, FOREGROUND_ADVANTAGE_DB)
+        voice[8000:11200] = 0  # A short pause should not turn the background up.
+        mixed, _ = mix_dominant_speech(bg, voice, active, active, rate, FOREGROUND_ADVANTAGE_DB)
+        self.assertGreater(mixed[10000, 0], 0)
+        self.assertLess(mixed[10000, 0], 0.01)
+        voice[8000:20000] = 0
+        with self.assertRaisesRegex(ValueError, "foreground pause"):
+            mix_dominant_speech(bg, voice, active, active, rate, FOREGROUND_ADVANTAGE_DB)
+        speech = active.copy()
+        speech[8000:20000] = False
+        mix_dominant_speech(bg, voice, speech, active, rate, FOREGROUND_ADVANTAGE_DB)
+
+    def test_foreground_tail_padding_restores_original_audio_and_words(self):
+        self.base = recording(self.root / "base.wav", 10000, 16000, "en", [
+            (0, 1600, [(0, 1600, "First.")]), (1600, 6100, [(1600, 6100, " Hidden.")]),
+            (6100, 6320, [(6100, 6320, " Yes.")]), (6350, 9200, [(6350, 9200, " Return.")])])
+        write_jsonl(self.source, [self.base, self.front])
+        manifest = self.match()
+        m, = manifest["matches"]
+        # Planned 250 ms of Chinese tail padding overlaps a whole, audible English word.
+        self.assertEqual(m["base"]["end_ms"], 6100)
+        m["base"]["end_ms"] += 250
+        m["foreground"]["end_ms"] += 250
+        m["duration_ms"] += 250
+        self.assertEqual(self.run_build(manifest), (1, 0))
+        row = json.loads((self.root/"rows.jsonl").read_text(encoding="utf-8"))
+        self.assertEqual(row["overlap"]["end_ms"], 6100)
+        self.assertEqual([(s["start_ms"], s["text_plain"], s["speaker"]) for s in row["timestamps"][-2:]],
+                         [(6100, " Yes.", "spk1"), (6350, " Return.", "spk1")])
+        original, rate = sf.read(self.base["audios"][0], dtype="int16")
+        mixed, _ = sf.read(row["audios"][0], dtype="int16")
+        np.testing.assert_array_equal(original[6100*rate//1000:], mixed[6100*rate//1000:])
 
     def test_no_post_speech_and_shortfall(self):
         manifest = self.match({("zh", "en"): 2, ("en", "zh"): 1})
