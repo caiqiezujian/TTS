@@ -9,11 +9,12 @@ SOURCE_JSONL = Path("/data/yb/Code/OmniCommit/Fourth/datasets/timestamps/All_dat
 EXCLUDED_JSONL = Path("/data/datasets/already_processed.jsonl")  # 改为已经处理过的数据集；目录可以不同
 MATCH_JSON = Path("/data/augmented/speech_overlap/matches.json")
 
-# 键的顺序是（前景语种，底轨语种）。每对语种两个方向合计 2000 条。
+# 键的顺序是（重叠时转录的前景语种，重叠后继续转录的底轨语种）。
+LANGUAGES = ("zh", "en", "ko", "ja", "ru", "pt", "es", "fr", "de")
+MATCHES_PER_DIRECTION = 600
 DIRECTION_TARGETS = {
-    ("zh", "en"): 1000, ("en", "zh"): 1000,
-    ("zh", "ko"): 1000, ("ko", "zh"): 1000,
-    ("en", "ko"): 1000, ("ko", "en"): 1000,
+    (front, base): MATCHES_PER_DIRECTION
+    for front in LANGUAGES for base in LANGUAGES if front != base
 }
 SEED = 42
 SAMPLED_RECORDINGS_PER_LANGUAGE = 2500

@@ -74,8 +74,22 @@ def union_mask(units, length, index):
 
 def stamps_for(pieces):
     stamps = []
+    next_id = 1
+    # Only supervised speech establishes an identity. The two base pieces share
+    # their mapping, while the foreground recording owns a separate mapping.
+    for units, _, speakers in pieces:
+        for unit in units:
+            for _, speaker, text in unit.parts:
+                if text.strip() and speaker not in speakers:
+                    speakers[speaker] = f"spk{next_id}"
+                    next_id += 1
     for units, convert, speakers in pieces:
         for i, u in enumerate(units):
+            # Timed whitespace can carry a local ID never heard in the target.
+            for _, speaker, _ in u.parts:
+                if speaker not in speakers:
+                    speakers[speaker] = f"spk{next_id}"
+                    next_id += 1
             leading = _separator(stamps[-1]["text_plain"], u.parts[0][2]) if stamps and i == 0 else ""
             s = _stamp(u, convert, speakers, leading=leading)
             s["index"] = len(stamps) + 1
@@ -105,10 +119,7 @@ def render_match(dataset, match, dest, sir_db, resume_ms, version=1):
         tail_mask = union_mask(after, len(tail), lambda n: n - b)
         if not tail_mask.any() or np.sqrt(np.mean(tail[tail_mask] ** 2)) < 1e-6:
             raise ValueError("annotated post-overlap base speech is silent")
-        bed_ids = {spk: spk for u in units for _, spk, _ in u.parts}
-        first_id = max(int(s[3:]) for s in bed_ids) + 1
-        fg_ids = dict.fromkeys(spk for u in overlay for _, spk, _ in u.parts)
-        fg_ids = {s: f"spk{i}" for i, s in enumerate(fg_ids, first_id)}
+        bed_ids, fg_ids = {}, {}
 
         def fg_index(frame):
             if frame == d:

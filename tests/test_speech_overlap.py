@@ -10,7 +10,7 @@ import soundfile as sf
 from codeswitch.overlap import Recording, atomic_json, plan, windows
 from codeswitch.overlap_audio import build
 from codeswitch.overlap_candidates import record_languages
-from plan_speech_overlaps import LIMITS
+from plan_speech_overlaps import DIRECTION_TARGETS, LIMITS
 from tests.test_spliced_annotations import recording, write_jsonl
 
 
@@ -68,6 +68,19 @@ class SpeechOverlapTests(unittest.TestCase):
         self.assertEqual(manifest["directions"]["zh_over_en"]["missing"], 1)
         self.assertEqual(manifest["directions"]["en_over_zh"]["selected"], 0)
 
+    def test_two_speakers_in_foreground_keep_distinct_identities(self):
+        stamps = self.front["timestamps"]
+        stamps[1] = json.loads(json.dumps(stamps[1]).replace("spk1", "spk2"))
+        labels = [stamp["text"] for stamp in stamps]
+        self.front["messages"][-1]["content"] = "".join(labels)
+        self.front["output"] = json.dumps({"segments": [{"source_text": text} for text in labels]})
+        write_jsonl(self.source, [self.base, self.front])
+        self.assertEqual(self.run_build(self.match()), (1, 0))
+        row = json.loads((self.root / "rows.jsonl").read_text(encoding="utf-8"))
+        expected = ["spk1", "spk2", "spk3", "spk1"]
+        self.assertEqual([s["speaker"] for s in row["timestamps"]], expected)
+        self.assertEqual([s["spans"][0]["speaker"] for s in row["timestamps"]], expected)
+
     def test_refuses_changed_annotation(self):
         manifest = self.match()
         write_jsonl(self.source, [self.front, self.base])
@@ -96,6 +109,27 @@ class SpeechOverlapTests(unittest.TestCase):
         self.assertEqual(self.run_build(manifest), (1, 0))
         row = json.loads((self.root / "rows.jsonl").read_text(encoding="utf-8"))
         self.assertEqual([s["language"] for s in row["timestamps"]], ["en", "ko"])
+        self.assertEqual([s["speaker"] for s in row["timestamps"]], ["spk1", "spk2"])
+
+    def test_all_configured_language_directions_can_resume_the_base(self):
+        langs = "zh en ko ja ru pt es fr de".split()
+        self.assertEqual(DIRECTION_TARGETS, {(a, b): 600 for a in langs for b in langs if a != b})
+        words = ["预算", "budget", "예산", "予算", "бюджет", "orçamento", "presupuesto", "budget", "Budget"]
+        rows = [recording(self.root / f"{lang}.wav", 7500, 16000, lang, [
+            (0, 4500, [(0, 4500, word)]), (4500, 7300, [(4500, 7300, word)])])
+            for lang, word in zip(langs, words)]
+        write_jsonl(self.source, rows)
+        manifest = self.match(dict.fromkeys(DIRECTION_TARGETS, 1))
+        self.assertEqual(len(manifest["matches"]), 72)
+        self.assertEqual(self.run_build(manifest), (72, 0))
+        output = (self.root / "rows.jsonl").read_text(encoding="utf-8").splitlines()
+        pairs = set()
+        for raw in output:
+            row = json.loads(raw)
+            front, base = row["timestamps"]
+            self.assertEqual([front["speaker"], base["speaker"]], ["spk1", "spk2"])
+            pairs.add((front["language"], base["language"]))
+        self.assertEqual(pairs, set(DIRECTION_TARGETS))
 
     def test_no_cut_through_spoken_span(self):
         rec = Recording({"frames": 18000, "sample_rate": 1000},
