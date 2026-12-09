@@ -1,4 +1,4 @@
-"""Build code-switch WAVs and a source-to-output timeline for later alignment."""
+"""Build code-switch WAVs and timestamped transcripts for Fourth recast_1s."""
 from __future__ import annotations
 
 from collections import Counter
@@ -14,14 +14,17 @@ import tempfile
 import unicodedata
 
 from codeswitch.audio import render
+from codeswitch.annotation_batch import annotate_manifest
 from codeswitch.plan import assign_modes, canonical_language, load_jobs
 
 
 # 运行前在这里填写服务器路径，然后在仓库根目录运行 python splice_codeswitch.py。
 ORIGINAL_JSONL = Path("/data/datasets/timestamped.jsonl")       # recast_1s 之前的完整时间戳标注
 TRANSLATIONS_JSONL = Path("/data/datasets/translations.jsonl")  # 含 sentences 和译文的 JSONL
+TTS_ANNOTATIONS_JSONL = Path("/data/datasets/tts_timestamped.jsonl")  # 每个 TTS WAV 的分块标注；仅拼音频可填 None
 TTS_AUDIO_DIR = Path("/data/TTS")  # 只读 源语种/原音频名_textN.wav，如 de/clip_text1.wav
 OUTPUT_AUDIO_DIR = Path("/data/augmented/codeswitch_wavs")      # 新 WAV 目录
+EXISTING_SPLICE_MANIFEST = None  # 已拼好时填 Path("/data/datasets/codeswitch_wavs.splice.jsonl")
 WORKERS = 4
 SEED = 42
 QUOTA_UNIT = "tts"  # "tts" 按匹配句数分配；"rows" 按原录音条数分配
@@ -136,7 +139,8 @@ def render_job(job, mode, output):
                                            ensure_ascii=False).encode("utf-8")).hexdigest()[:24]
         destination = output / f"{mode}_{digest}.wav"
         row = render(source, job["edits"], mode, destination)
-        row.update(source_audio=job["source_audio"], source_language=job["source_language"],
+        row.update(source_audio=job["source_audio"], resolved_source_audio=str(source.resolve()),
+                   source_language=job["source_language"],
                    original_jsonl_line=job["original_jsonl_line"], mode=mode)
         return row, None
     except (ValueError, RuntimeError, OSError) as error:
@@ -197,7 +201,29 @@ def run(original_jsonl, translations, tts_dir, output, *, seed=SEED, workers=WOR
     return manifest
 
 
+def main():
+    if TTS_ANNOTATIONS_JSONL is not None and not TTS_ANNOTATIONS_JSONL.is_file():
+        sys.exit(f"找不到 TTS 细分时间戳文件，请核对 TTS_ANNOTATIONS_JSONL：{TTS_ANNOTATIONS_JSONL}")
+    if EXISTING_SPLICE_MANIFEST is None:
+        planned = ORIGINAL_JSONL.resolve().parent / f"{OUTPUT_AUDIO_DIR.resolve().name}.splice.jsonl"
+        produced = {planned, planned.with_suffix(".issues.jsonl"), planned.with_suffix(".timestamped.jsonl"),
+                    planned.with_suffix(".timestamped.issues.jsonl")}
+        inputs = (ORIGINAL_JSONL, TRANSLATIONS_JSONL, TTS_ANNOTATIONS_JSONL)
+        if any(p is not None and p.resolve() in produced for p in inputs):
+            sys.exit("输入文件路径与自动生成的拼接或标注清单冲突，请核对顶部路径")
+        manifest = run(ORIGINAL_JSONL, TRANSLATIONS_JSONL, TTS_AUDIO_DIR, OUTPUT_AUDIO_DIR)
+    else:
+        manifest = Path(EXISTING_SPLICE_MANIFEST)
+    if TTS_ANNOTATIONS_JSONL is None:
+        return 0
+    timestamped = manifest.with_suffix(".timestamped.jsonl")
+    rejected = manifest.with_suffix(".timestamped.issues.jsonl")
+    kept, failed = annotate_manifest(manifest, ORIGINAL_JSONL, TTS_ANNOTATIONS_JSONL, timestamped, rejected)
+    print(f"完整标注 {kept} 条：{timestamped}\n标注异常 {failed} 条：{rejected}")
+    return 0 if kept else 1
+
+
 if __name__ == "__main__":
     if len(sys.argv) > 1:
         sys.exit("请在脚本顶部配置路径和参数，然后运行 python splice_codeswitch.py")
-    run(ORIGINAL_JSONL, TRANSLATIONS_JSONL, TTS_AUDIO_DIR, OUTPUT_AUDIO_DIR)
+    sys.exit(main())

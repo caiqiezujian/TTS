@@ -6,7 +6,7 @@
 
 ### 用逐句 TTS 拼接语种切换音频
 
-先在 `splice_codeswitch.py` 顶部填写四个路径：`ORIGINAL_JSONL` 是完整时间戳标注，`TRANSLATIONS_JSONL` 是翻译清单，`TTS_AUDIO_DIR` 默认是 `/data/TTS`，`OUTPUT_AUDIO_DIR` 是新 WAV 目录。首次使用安装 CPU 依赖，然后在仓库根目录运行脚本。
+在 `splice_codeswitch.py` 顶部配置五个路径。`ORIGINAL_JSONL` 指向原声的完整时间戳标注，`TRANSLATIONS_JSONL` 指向带整句切点与译文的清单，`TTS_AUDIO_DIR` 默认是 `/data/TTS`，`OUTPUT_AUDIO_DIR` 是新 WAV 目录。新增的 `TTS_ANNOTATIONS_JSONL` 指向逐条 TTS 的细粒度标注，每条有 `audios`、`messages`、`output.segments`（可序列化在 `output` 字符串中）和相对该 TTS 音频起点的 `timestamps`。首次使用安装 CPU 依赖，然后在仓库根目录运行脚本。
 
 ```bash
 python -m pip install -r codeswitch/requirements.txt
@@ -20,6 +20,16 @@ python splice_codeswitch.py
 例子中的时间轴清单写入 `/data/datasets/codeswitch_wavs.splice.jsonl`，可检查的问题写入同目录的 `codeswitch_wavs.splice.issues.jsonl`。清单每行指向一个实际生成的新 WAV，`pieces` 按播放顺序记录各原声及 TTS 片段。输入和输出帧区间均为左闭右开，分别使用各自的采样率。时间轴包含静音及文件尾部。后续给某个 TTS 独立对齐时，它的本地 0 点对应该段的 `output_start_frame / sample_rate` 秒；保留的原声用原始时间减去该段的 `input_start_frame / input_sample_rate` 秒，再加同一输出偏移。计算时以帧为准，到导出时间戳时再换算为毫秒。
 
 拼接使用翻译 JSONL 的原始毫秒边界。与完整标注的细块或正文有出入时，用 `annotation_review` 在对应 TTS 段和问题清单上标出，供后续重建标注时复核。TTS 文件缺失或匹配有歧义时，保留对应原声，其他可匹配位置继续处理。替换区间彼此重叠时，该录音进入问题清单。插入式按各句结束时间依次插入。
+
+### 生成供 Fourth 重铸的完整标注
+
+默认一次运行会写出拼接 WAV、`codeswitch_wavs.splice.jsonl` 和 `codeswitch_wavs.splice.timestamped.jsonl`。交给 `Fourth/Data-Scripts/recast_1s.py` 的是最后一个文件。若已生成 WAV 和拼接清单，可以把 `EXISTING_SPLICE_MANIFEST` 填为该清单的 `Path(...)`，再运行同一条命令补标注。要仅拼音频，可将 `TTS_ANNOTATIONS_JSONL` 设为 `None`。
+
+替换以翻译清单的整句区间为单位。原句内所有被替换的原声标注移除，TTS 原有的短语及子时间戳分别平移到新 WAV。插入式保留原句的全部细块。两种方式都按整段 TTS 实际写入的帧数移动后续原声，包含首尾静音。例如一段 2.00 秒的韩语被 3.40 秒中文替换，后续原声顺延 1.40 秒。若中文 WAV 从新音频第 2.00 秒开始，其本地 0.25–1.10 秒的短语会写为 2.25–3.10 秒。
+
+TTS 标注按源语种目录和 WAV 文件名匹配。例如标注里的 `/old/TTS-translations/pt/clip_text1.wav` 可以匹配拼接清单里的 `/data/TTS/pt/clip_text1.wav`。标注文件支持 JSONL 和 JSON 对象数组。同一 TTS 内的细块共用其说话人映射，原说话人再次发言时沿用原编号。按文件名匹配的清单没有跨文件的音色身份，因此每个独立 TTS 文件使用独立的编号空间。
+
+缺少对应的 TTS 标注、文本不一致、切点穿过没有更细标注的发音片段等情况写入 `codeswitch_wavs.splice.timestamped.issues.jsonl`，受影响的录音跳过，其他录音继续处理。复用已有拼接清单时，`ORIGINAL_JSONL` 应指向生成该清单时使用的原始数据，匹配会核对原行号和音频路径。
 
 每张卡启动一个长期驻留的完整推理实例；每个实例通过 vLLM-Omni 的 `AsyncOmni` 提交多个独立请求，由引擎调度批处理。主进程按文本长度组批，空闲卡领取下一批。音频在 GPU 所在进程交给有界写盘线程，不通过多进程队列传输大波形。默认每卡 16 路生成请求、2 个写盘线程、4 个 CPU 数学库线程。
 
