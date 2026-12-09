@@ -5,7 +5,8 @@ from codeswitch.overlap import atomic_json, plan
 
 
 # 修改这里的绝对路径即可，不需要命令行参数。
-SOURCE_JSONL = Path("/data/datasets/timestamped.jsonl")
+SOURCE_JSONL = Path("/data/yb/Code/OmniCommit/Fourth/datasets/timestamps/All_data/timestamps_filter.interleaved.jsonl")
+EXCLUDED_JSONL = Path("/data/datasets/already_processed.jsonl")  # 改为已经处理过的数据集；目录可以不同
 MATCH_JSON = Path("/data/augmented/speech_overlap/matches.json")
 
 # 键的顺序是（前景语种，底轨语种）。每对语种两个方向合计 2000 条。
@@ -27,10 +28,15 @@ LIMITS = {
 
 
 def main():
-    if SOURCE_JSONL.resolve() == MATCH_JSON.resolve():
-        raise ValueError("匹配清单不能覆盖输入 JSONL")
-    manifest = plan(SOURCE_JSONL, DIRECTION_TARGETS, SEED, SAMPLED_RECORDINGS_PER_LANGUAGE, LIMITS)
+    if len({p.resolve() for p in (SOURCE_JSONL, EXCLUDED_JSONL, MATCH_JSON)}) != 3:
+        raise ValueError("完整数据集、排除数据集和输出清单需要分别配置到三个路径")
+    manifest = plan(SOURCE_JSONL, DIRECTION_TARGETS, SEED, SAMPLED_RECORDINGS_PER_LANGUAGE, LIMITS,
+                    excluded_jsonl=EXCLUDED_JSONL)
     atomic_json(MATCH_JSON, manifest)
+    audit = manifest["candidate_filter"]
+    print(f"排除清单 {audit['exclusion_unique_names']:,} 个文件名，在完整集命中 "
+          f"{audit['exclusion_names_found']:,} 个，共排除 {audit['excluded_rows']:,} 行。")
+    print(f"排除后单语条数 {audit['monolingual_by_language']}。")
     print(f"匹配 {len(manifest['matches'])} 对。各方向缺额见 directions，源记录异常见 source_issues。{MATCH_JSON}")
 
 

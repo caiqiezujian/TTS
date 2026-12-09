@@ -1,7 +1,7 @@
 """Plan cross-language overlays on safe boundaries of both recordings."""
 from __future__ import annotations
 
-from collections import Counter, defaultdict
+from collections import defaultdict
 from dataclasses import dataclass
 import hashlib
 import json
@@ -9,14 +9,13 @@ import math
 import os
 from pathlib import Path
 import random
-import re
 import tempfile
 
 import soundfile as sf
 
 from .annotation_map import _read
 from .audio import _DTYPES
-from .plan import canonical_language
+from .overlap_candidates import annotation_input, record_languages, scan, single_audio
 
 
 @dataclass(frozen=True)
@@ -48,50 +47,19 @@ class Window:
                            min(self.start_max, self.end_max - duration))
 
 
-LANG_TAG = re.compile(r"<([a-z]{2,3}(?:-[A-Za-z0-9]{2,8})*)>")
-
-
 def language(row):
-    answers = [m["content"] for m in row["messages"] if m["role"] == "assistant"]
-    if len(answers) == 1:
-        langs = {canonical_language(m) for m in LANG_TAG.findall(answers[0])}
-        if len(langs) == 1:
-            return langs.pop()
-    return None
-
-
-def scan(path, languages, limit, rng):
-    """Reservoir sampling uses one pass and bounded memory even for millions of rows."""
-    pools = {lang: [] for lang in sorted(languages)}
-    counts = Counter()
-    with path.open("rb") as stream:
-        for number, raw in enumerate(stream, 1):
-            counts["read"] += 1
-            try:
-                row = json.loads(raw)
-                lang = language(row)
-                if lang in pools and row.get("timestamps") and len(row["audios"]) == 1:
-                    counts[lang] += 1
-                    index = counts[lang] - 1 if counts[lang] <= limit else rng.randrange(counts[lang])
-                    if index < limit:
-                        item = (stream.tell() - len(raw), number)
-                        if index == len(pools[lang]):
-                            pools[lang].append(item)
-                        else:
-                            pools[lang][index] = item
-            except (ValueError, TypeError, AttributeError, KeyError):
-                counts["malformed"] += 1
-            if number % 100000 == 0:
-                print(f"[scan] {number:,}", flush=True)
-    return pools, counts
+    codes = record_languages(row)
+    return next(iter(codes)) if len(codes) == 1 else None
 
 
 def read_recording(stream, dataset, location, lang):
-    offset, number = location
+    offset, number, expected_digest = location
     stream.seek(offset)
     raw = stream.readline()
-    row = json.loads(raw)
-    audio = (dataset.parent / row["audios"][0]).resolve()
+    if hashlib.sha256(raw).hexdigest() != expected_digest:
+        raise ValueError("source row changed after candidate filtering")
+    row = annotation_input(json.loads(raw))
+    audio = single_audio(row, dataset)
     info = sf.info(audio)
     if info.subtype not in _DTYPES or not info.frames:
         raise ValueError("expected a nonempty PCM or floating point recording")
@@ -110,7 +78,7 @@ def read_recording(stream, dataset, location, lang):
                        for unit in units for leaf in unit.children or [unit]
                        if not any(text.strip() for _, _, text in leaf.parts))
     ref = dict(audio=str(audio), language=lang, offset=offset, line=number,
-               sha256=hashlib.sha256(raw).hexdigest(), frames=info.frames,
+               sha256=expected_digest, frames=info.frames,
                sample_rate=info.samplerate, channels=info.channels, subtype=info.subtype)
     return Recording(ref, [(a * 1000 / info.samplerate, b * 1000 / info.samplerate) for a, b in speech],
                      whitespace)
@@ -151,14 +119,15 @@ def simultaneous(base, front, start, finish, shift):
     return total
 
 
-def plan(dataset, targets, seed, pool_size, limits, max_windows=24):
+def plan(dataset, targets, seed, pool_size, limits, max_windows=24, *, excluded_jsonl=None):
     rng = random.Random(seed)
     low, high = limits["duration_ms"]
     if not 0 < low <= high or pool_size <= 0 or max_windows <= 0:
         raise ValueError("invalid window or pool configuration")
     if any(a == b or n <= 0 for (a, b), n in targets.items()):
         raise ValueError("expected different languages and positive directional quotas")
-    locations, counts = scan(dataset, {x for pair in targets for x in pair}, pool_size, rng)
+    locations, counts, filtering = scan(dataset, {x for pair in targets for x in pair}, pool_size, rng,
+                                       excluded_jsonl)
     foregrounds = defaultdict(lambda: defaultdict(list))
     beds = defaultdict(list)
     issues = []
@@ -237,8 +206,9 @@ def plan(dataset, targets, seed, pool_size, limits, max_windows=24):
         direction = f"{front_lang}_over_{base_lang}"
         results[direction] = dict(requested=target, selected=len(seen), missing=target - len(seen))
         print(f"[pair] {direction}: {len(seen)}/{target}", flush=True)
-    return dict(version=1, source_jsonl=str(dataset.resolve()), seed=seed, limits=limits,
-                counts=dict(counts), directions=results, source_issues=issues, matches=matches)
+    return dict(version=2, source_jsonl=str(dataset.resolve()), seed=seed, limits=limits,
+                counts=dict(counts), candidate_filter=filtering, directions=results, source_issues=issues,
+                matches=matches)
 
 
 def atomic_json(path, data):

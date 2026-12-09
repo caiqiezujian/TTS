@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+import shutil
 import tempfile
 import unittest
 
@@ -8,6 +9,7 @@ import soundfile as sf
 
 from codeswitch.overlap import Recording, atomic_json, plan, windows
 from codeswitch.overlap_audio import build
+from codeswitch.overlap_candidates import record_languages
 from plan_speech_overlaps import LIMITS
 from tests.test_spliced_annotations import recording, write_jsonl
 
@@ -101,6 +103,72 @@ class SpeechOverlapTests(unittest.TestCase):
         for window in windows(rec, 3000, 7000, 250):
             self.assertFalse(window.end_min <= 10000 <= window.end_max)
             self.assertFalse(window.start_min <= 10000 <= window.start_max)
+
+    def test_exclude_relocated_names_before_sampling_either_role(self):
+        for old, new in [("base.wav", "base_2.wav"), ("front.wav", "front_2.wav")]:
+            shutil.copyfile(self.root / old, self.root / new)
+        keep_base = dict(self.base, audios=["base_2.wav"])
+        keep_front = dict(self.front, audios=["front_2.wav"])
+        mixed = dict(keep_base, messages=[*keep_base["messages"], {"role": "assistant", "content": "<zh>你好"}])
+        regional = dict(keep_base, messages=[{"role": "assistant", "content": "<EN>Hi<en-US>Hi"}])
+        no_tags = dict(keep_base, messages=[{"role": "system", "content": "<zh><en>"}])
+        write_jsonl(self.source, [self.base, self.front, keep_base, keep_front, mixed, regional, no_tags,
+                                 dict(self.base, audios=["elsewhere/base.wav"], messages=None)])
+        with self.source.open("ab") as handle:
+            handle.write(b'\n{"audio":"broken.wav","num":NaN,"messages":[]}\n')
+        excluded = self.root / "processed.jsonl"
+        excluded.write_text('\n'.join(map(json.dumps, [
+            {"audios": [r"Q:\archive\BASE.wav"]}, {"audio": "/other/front.wav"},
+            {"source_audio": "/another/base.wav"}, {"audio": "/unmatched/file.wav"}])), encoding="utf-8-sig")
+        manifest = plan(self.source, {("zh", "en"): 1}, 42, 1, self.config, excluded_jsonl=excluded)
+        stats = manifest["candidate_filter"]
+        self.assertEqual((stats["exclusion_rows"], stats["exclusion_unique_names"],
+                          stats["exclusion_names_found"], stats["excluded_rows"]), (4, 3, 2, 3))
+        self.assertEqual(stats["monolingual_by_language"], {"en": 1, "zh": 1})
+        self.assertEqual(stats["eligible_by_language"], {"en": 1, "zh": 1})
+        self.assertEqual(manifest["counts"]["multilingual"], 2)
+        self.assertEqual(manifest["counts"]["no_language"], 1)
+        self.assertEqual(manifest["counts"]["malformed"], 1)
+        self.assertEqual(manifest["counts"]["blank"], 1)
+        m, = manifest["matches"]
+        self.assertEqual((m["base"]["line"], m["foreground"]["line"]), (3, 4))
+        self.assertEqual(self.run_build(manifest), (1, 0))
+
+    def test_statistics_rule_and_multiturn_annotation_are_consistent(self):
+        row = dict(messages=[{"role": "system", "content": "<ja>"},
+                             {"role": "user", "content": "<audio><zh>"},
+                             {"role": "assistant", "content": "<EN-us><spk1><|WAIT|>"},
+                             {"role": "assistant", "content": "<en-US><abc><eng><EN>"}])
+        self.assertEqual(record_languages(row), {"en-us", "abc", "eng", "en"})
+        with self.assertRaises(ValueError):
+            record_languages({"messages": [*row["messages"], {"role": "assistant", "content": []}]})
+        # A monolingual recording with differently cased tags in separate answers.
+        # Time-aligned source_text still uses lowercase tags.
+        self.front["messages"][-1:] = [
+            {"role": "assistant", "content": "<ZH><spk1>重叠"},
+            {"role": "user", "content": "<audio>"},
+            {"role": "assistant", "content": "<zh><spk1>发言。"}]
+        write_jsonl(self.source, [self.base, self.front])
+        manifest = self.match()
+        self.assertEqual(self.run_build(manifest), (1, 0))
+        row = json.loads((self.root / "rows.jsonl").read_text(encoding="utf-8"))
+        self.assertEqual(row["messages"][-1]["content"].count("发言。"), 1)
+
+    def test_unidentifiable_exclusion_reports_line(self):
+        excluded = self.root / "processed.jsonl"
+        write_jsonl(excluded, [{"audio": "first.wav"}, {"messages": []}])
+        with self.assertRaisesRegex(ValueError, "第 2 行"):
+            plan(self.source, {("zh", "en"): 1}, 42, 1, self.config, excluded_jsonl=excluded)
+
+    def test_builds_existing_primary_language_plan(self):
+        text = json.dumps(self.base).replace("<en>", "<en-US>").replace('"en"', '"en-US"')
+        write_jsonl(self.source, [json.loads(text), self.front])
+        manifest = self.match({("zh", "en-us"): 1})
+        self.assertEqual(self.run_build(manifest), (1, 0))
+        manifest["version"] = 1
+        manifest.pop("candidate_filter")
+        manifest["matches"][0]["base"]["language"] = "en"
+        self.assertEqual(self.run_build(manifest), (1, 0))
 
 
 if __name__ == "__main__":

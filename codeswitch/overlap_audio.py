@@ -16,22 +16,30 @@ from scipy.signal import resample_poly
 from .annotation_map import _read, _select, _separator, _stamp
 from .audio import _frame, _write_original
 from .overlap import language
+from .overlap_candidates import annotation_input, record_languages, single_audio
+from .plan import canonical_language
 
 
 def spoken_units(units, start, end):
     return [u for u in _select(units, start, end) if any(text.strip() for _, _, text in u.parts)]
 
 
-def read_input(dataset, ref, handle):
+def read_input(dataset, ref, handle, version):
     with dataset.open("rb") as src:
         src.seek(ref["offset"])
         raw = src.readline()
     if hashlib.sha256(raw).hexdigest() != ref["sha256"]:
         raise ValueError(f"source JSONL row changed at line {ref['line']}; regenerate the match plan")
     row = json.loads(raw)
-    if ((dataset.parent / row["audios"][0]).resolve() != Path(ref["audio"]).resolve()
-            or language(row) != ref["language"]):
+    if version == 1:
+        # Earlier plans stored primary codes, e.g. <en-US> was recorded as "en".
+        valid_language = {canonical_language(code) for code in record_languages(row)} == {ref["language"]}
+    else:
+        valid_language = language(row) == ref["language"]
+    if single_audio(row, dataset) != Path(ref["audio"]).resolve() or not valid_language:
         raise ValueError("source audio or language differs from plan")
+    if version == 2:
+        row = annotation_input(row)
     for field in ("frames", "channels", "subtype"):
         if getattr(handle, field) != ref[field]:
             raise ValueError(f"source audio {field} changed since planning")
@@ -77,7 +85,7 @@ def stamps_for(pieces):
     return stamps
 
 
-def render_match(dataset, match, dest, sir_db, resume_ms):
+def render_match(dataset, match, dest, sir_db, resume_ms, version=1):
     base, front = match["base"], match["foreground"]
     duration = match["duration_ms"]
     if (base["end_ms"] - base["start_ms"] != duration or front["end_ms"] - front["start_ms"] != duration
@@ -86,8 +94,8 @@ def render_match(dataset, match, dest, sir_db, resume_ms):
     if dest.resolve() in (Path(base["audio"]).resolve(), Path(front["audio"]).resolve()):
         raise ValueError("destination collides with a source recording")
     with sf.SoundFile(base["audio"]) as bed, sf.SoundFile(front["audio"]) as fg:
-        row, units, hidden, a, b = read_input(dataset, base, bed)
-        _, _, overlay, c, d = read_input(dataset, front, fg)
+        row, units, hidden, a, b = read_input(dataset, base, bed, version)
+        _, _, overlay, c, d = read_input(dataset, front, fg, version)
         rate, frate = bed.samplerate, fg.samplerate
         before, after = spoken_units(units, 0, a), spoken_units(units, b, bed.frames)
         if not after:
@@ -173,7 +181,7 @@ def render_match(dataset, match, dest, sir_db, resume_ms):
 
 def build(plan_path, audio_dir, output, errors, sir_db, workers):
     manifest = json.loads(plan_path.read_text(encoding="utf-8"))
-    if manifest["version"] != 1 or workers < 1 or not 0 < sir_db <= 60:
+    if manifest["version"] not in (1, 2) or workers < 1 or not 0 < sir_db <= 60:
         raise ValueError("invalid plan version or rendering configuration")
     dataset = Path(manifest["source_jsonl"])
     matches = manifest["matches"]
@@ -194,7 +202,8 @@ def build(plan_path, audio_dir, output, errors, sir_db, workers):
             if len(match_id) != 24 or any(c not in "0123456789abcdef" for c in match_id):
                 raise ValueError("unexpected match ID")
             path = audio_dir / f"overlap_{match_id}_sir{sir_db:g}.wav"
-            return render_match(dataset, m, path, sir_db, manifest["limits"]["resume_window_ms"]), None
+            return render_match(dataset, m, path, sir_db, manifest["limits"]["resume_window_ms"],
+                                manifest["version"]), None
         except (ValueError, TypeError, IndexError, KeyError, AttributeError, RuntimeError, OSError) as exc:
             return None, dict(id=m["id"], base=m["base"]["audio"], foreground=m["foreground"]["audio"],
                               reason=str(exc))
