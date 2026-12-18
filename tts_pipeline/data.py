@@ -213,6 +213,21 @@ def _source_audio(value: Any, location: str) -> tuple[str, str, str]:
 
 
 def _expanded_input_rows(settings: dict):
+    if settings.get("format") == "terms_jsonl":
+        path = Path(settings.get("path") or "").expanduser().resolve()
+        if not path.is_file():
+            raise ValueError(f"terms_jsonl requires one existing JSONL file at input.path: {path}")
+        # All original fields are metadata, including any user-supplied id,
+        # language, or voice_id. Physical line numbers also distinguish repeats.
+        for number, original in _jsonl_rows(path):
+            location = f"{path}:line-{number}"
+            text = _nonempty_text(original.get("句子"), f"{location}.句子")
+            if original.get("audio") not in (None, ""):
+                raise ValueError(f"{location}: audio already has a value; use the original input JSONL")
+            yield location, {"id": f"term-{number}", "text": text, "language": "Chinese"}, {
+                "input_line": number, "input_row": original, "output_filename": f"term_{number:08d}.wav",
+            }
+        return
     for location, row in _input_rows(settings):
         if "sentences" not in row and "translation_lang" not in row:
             yield location, row, {}
@@ -340,6 +355,8 @@ def prepare_jobs(config: dict) -> dict:
     explicit-ID input rows or changing GPU/batch counts cannot change voices.
     Translation records use source audio, target language, and sentence index
     as their stable identity, and expose a readable ``output_filename``.
+    Terms JSONL uses the physical line number and preserves each original row
+    separately from the pronunciations passed to the model.
     Explicit ``voice_id`` on plain text selects that voice across language pools.
     """
     input_settings = config.get("input", {})
@@ -350,6 +367,22 @@ def prepare_jobs(config: dict) -> dict:
     naming = output_settings.get("naming", "auto")
     if naming not in {"auto", "hash", "source_sentence"}:
         raise ValueError("output.naming must be auto, hash, or source_sentence")
+    terms = input_settings.get("format") == "terms_jsonl"
+    if terms:
+        from .term_text import split_term_text
+
+        if naming == "source_sentence":
+            raise ValueError("output.naming=source_sentence requires translated sentences with audio")
+        language_hint = str(input_settings.get("language", "zh")).strip().lower()
+        if language_hint != "auto" and _language(language_hint) != "Chinese":
+            raise ValueError("terms_jsonl requires input.language: zh or auto")
+        # Never replace the source JSONL with an export or internal metadata.
+        source = Path(input_settings.get("path") or "").expanduser().resolve()
+        output = Path(output_settings.get("dir") or ".").expanduser().resolve()
+        reserved = {"with_audio.jsonl", "manifest.jsonl", "manifest.jsonl.tmp", "plan.json", "voices.json",
+                    "summary.json", "failures.json", "config.resolved.json", "state.sqlite3", ".run.lock"}
+        if source.parent == output and source.name.casefold() in reserved:
+            raise ValueError("input.path collides with an output file; use a different output.dir")
     seed = generation.get("seed", 42)
     if isinstance(seed, bool) or not isinstance(seed, int):
         raise ValueError("generation.seed must be an integer")
@@ -398,7 +431,13 @@ def prepare_jobs(config: dict) -> dict:
                 raise ValueError(f"No reference voice available for {language}; add a matching or common voice")
             choice = int(_canonical_hash([seed, source_id]), 16) % len(pool)
             selected = pool[choice]["id"]
-        segments = split_text(text, limits[language])
+        if terms:
+            try:
+                segments = split_term_text(text, limits[language], text_settings.get("pronunciations"))
+            except ValueError as error:
+                raise ValueError(f"{location}: {error}") from error
+        else:
+            segments = split_text(text, limits[language])
         record_jobs = []
         for index, segment in enumerate(segments):
             job_id = f"{record_id}_{index:06d}"

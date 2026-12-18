@@ -1,0 +1,54 @@
+# 中文术语长文。相对路径以本文件所在的 configs/ 为基准。
+# 正式运行时修改 input.path 或在命令行传 --input /path/to/terms.jsonl。
+model:
+  path: /data/yb/models/Qwen3-TTS-12Hz-1.7B-Base
+  revision: null
+
+input:
+  path: ../data/terms.example.jsonl
+  format: terms_jsonl           # 一行一条，只读“句子”，保留“术语”等原始字段
+  language: zh
+
+voices:
+  root: ../voices              # 从 zh/ 和 common/ 中按行选择，整行所有片段共用
+  manifest: null
+  mode: x_vector_only          # 有可靠的同名参考转写时也可试 icl
+  match_language: true
+  cache_dir: ../cache/voices
+
+text:
+  max_chars_zh: 120            # 按替换后的朗读文本计，优先在句末切分
+  max_chars_en: 600
+  pronunciations:              # 只影响送给模型的文字。设为 {} 可关闭
+    "1+8+N": "一加八加 N"
+    "PC": "P C"
+    "PPT": "P P T"
+
+engine:
+  stage_config: ./deploy.yaml
+  dtype: bfloat16
+  batch_size: 16               # 每张卡最多并发 16 个片段
+  enforce_eager: false
+  init_timeout: 900
+generation:
+  seed: 42
+  temperature: 0.9
+  top_p: 1.0
+  top_k: 50
+  repetition_penalty: 1.05
+  max_new_tokens: 2048
+runtime:
+  gpus: [0, 1, 2, 3, 4, 5, 6, 7]
+  cpu_threads_per_worker: 4
+  writer_threads_per_worker: 2
+  merge_threads: 4
+  batch_timeout: 900
+  max_retries: 2
+  retry_failed: true
+  progress_seconds: 10
+
+output:
+  dir: /data/data_process/yb/multilingual_asr/data/TTS-terms
+  naming: auto                 # term_00000001.wav 对应输入文件第 1 行
+  audio_subdir: audio          # 完整音频在 audio/，新清单在 output.dir/with_audio.jsonl
+  gap_ms: 120                  # 只在同一条长文的相邻片段之间加停顿

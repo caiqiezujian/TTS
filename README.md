@@ -4,6 +4,37 @@
 
 生成后的音频可以用独立的 [add_back 批量背景音工具](add_back/README.md) 处理：在 `add_back/config.yaml` 中配置原音频目录、输出目录、背景素材目录和背景强度，再运行 `python3 add_back/run.py`。背景目录支持任意层级嵌套，短素材默认随机拼接到覆盖完整原音频；默认以较轻的 25～30 dB SNR 混音，CPU 多进程运行，原始音频保留。仓库内置 20 条素材，也可直接改用自己的背景文件夹。
 
+### 中文术语长文批量合成
+
+使用 [configs/terms.yaml](configs/terms.yaml) 处理一个 UTF-8 JSONL 文件。每行一个对象，只有非空字符串 `句子` 会送去合成。`术语`、原始 `句子` 和其余字段保留在新文件里。相同术语可以出现多次。示例见 [data/terms.example.jsonl](data/terms.example.jsonl)。
+
+```jsonl
+{"术语":"PC","句子":"开会前，先确认手机和PC登录的是同一个账号。"}
+```
+
+配置已指向服务器上的 `/data/yb/models/Qwen3-TTS-12Hz-1.7B-Base`。检查 `voices.root` 下有中文参考 WAV，或填写自己的音色库路径。YAML 相对路径按配置文件所在目录解析，命令行路径按当前工作目录解析。
+
+```bash
+cd /data/yb/Code/TTS
+source /data/yb/vens/qwen3-tts/bin/activate
+INPUT=/data/yb/datasets/terms.jsonl  # 换成实际输入文件
+python3 run.py --config configs/terms.yaml --input "$INPUT" --dry-run
+python3 -u run.py --config configs/terms.yaml --input "$INPUT"
+```
+
+省略 `--input` 会使用配置里的 `input.path`，初始指向随仓库提供的两条示例。可用 `python3 -u run.py --config configs/terms.yaml --gpus 0 --output-dir ./outputs/terms-smoke` 先单卡试听这两条，正式任务使用独立的输出目录。
+
+- 预检报告的 `records` 是最终录音数，`segments` 是内部推理片段数。`spoken_segments_preview` 展示第一条的前五个片段，便于核对断句和读法。预检不加载模型。
+- 使用中文语言条件，保留英文。默认用 `text.pronunciations` 提示模型将 `1+8+N` 读作“一加八加 N”，将 `PC`、`PPT` 按字母读。规则区分大小写，只改变模型输入。需要其他读法时编辑映射，设为 `{}` 可关闭。最终发音请以试听为准。
+- 每条记录从中文或通用参考库选择一个音色，所有片段共用。默认按朗读文本每段最多 120 字符，优先在句末和分句处切分。跨行片段共同组批，默认 GPU 0～7，每卡批量上限 16。待处理批次较少时只启动所需数量的 GPU 进程。
+- 每行按原顺序合成一条完整 WAV，相邻片段之间默认停顿 120 毫秒。文件名使用输入的物理行号，空行略过。合并结束后，输出目录中的 `with_audio.jsonl` 按输入顺序写入原字段和完整 WAV 的绝对路径。
+
+```jsonl
+{"术语":"PC","句子":"开会前，先确认手机和PC登录的是同一个账号。","audio":"/data/data_process/yb/multilingual_asr/data/TTS-terms/audio/term_00000001.wav"}
+```
+
+如果有片段重试后仍失败，对应行保留并写入 `"audio": null`，程序返回非零退出码。查看 `manifest.jsonl` 和 `failures.json` 定位失败记录。中断后用同一命令继续，保留 `segments/` 和 `state.sqlite3`。修改语料、音色库或实际朗读文本后用 `--output-dir` 指定新目录。
+
 ### 用逐句 TTS 拼接语种切换音频
 
 在 `splice_codeswitch.py` 顶部配置五个路径。`ORIGINAL_JSONL` 指向原声的完整时间戳标注，`TRANSLATIONS_JSONL` 指向带整句切点与译文的清单，`TTS_AUDIO_DIR` 默认是 `/data/TTS`，`OUTPUT_AUDIO_DIR` 是新 WAV 目录。新增的 `TTS_ANNOTATIONS_JSONL` 指向逐条 TTS 的细粒度标注，每条有 `audios`、`messages`、`output.segments`（可序列化在 `output` 字符串中）和相对该 TTS 音频起点的 `timestamps`。首次使用安装 CPU 依赖，然后在仓库根目录运行脚本。

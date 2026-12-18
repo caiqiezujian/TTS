@@ -152,6 +152,9 @@ def _generate(config, plan, ledger, backend_factory):
     events = ctx.Queue()
     processes, inboxes = [], []
     gpus = config["runtime"]["gpus"][:min(len(config["runtime"]["gpus"]), len(pending))]
+    if config["input"].get("format") == "terms_jsonl":
+        print(f"[generate] {len(pending_ids)} pending segments in {len(pending)} batches, "
+              f"starting GPU workers on {gpus}", flush=True)
     idle, initialized, outstanding = set(), set(), {}
     dispatched_at = {}
     total_audio_seconds = 0.0
@@ -270,6 +273,13 @@ def _audio_path(record, config):
 
 def _check_output_targets(config, plan):
     """Fail before generation on collisions or unowned existing audio files."""
+    output = Path(config["output"]["dir"])
+    if config["input"].get("format") == "terms_jsonl":
+        export = output / "with_audio.jsonl"
+        if export.is_symlink() or (export.exists() and (
+                not export.is_file() or not (output / "state.sqlite3").is_file()
+                or not (output / "plan.json").is_file())):
+            raise ValueError(f"Refusing to replace an unowned result file: {export}; use a different output.dir")
     targets = {}
     for record in plan["records"]:
         target = _audio_path(record, config)
@@ -280,7 +290,6 @@ def _check_output_targets(config, plan):
     existing = [(record, path) for record, path in targets.values() if path.exists()]
     if not existing:
         return
-    output = Path(config["output"]["dir"])
     previous_path = output / "plan.json"
     if not (output / "state.sqlite3").is_file() or not previous_path.is_file():
         raise ValueError(f"Output audio already exists and is not owned by this run: {existing[0][1]}; use a different output.dir")
@@ -348,6 +357,26 @@ def _write_silence(target, frames):
         frames -= count
 
 
+def _export_terms(output, planned, assembled):
+    """Publish in input order, preserving failed rows without dangling paths."""
+    destination = output / "with_audio.jsonl"
+    descriptor, name = tempfile.mkstemp(prefix=".terms-", suffix=".tmp", dir=output)
+    temporary = Path(name)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            if len(planned) != len(assembled):
+                raise RuntimeError("Cannot export terms: result count differs from input count")
+            for source, result in zip(planned, assembled):
+                if result["id"] != source["id"]:
+                    raise RuntimeError("Cannot export terms: mismatched input and output IDs")
+                audio = result["audio"] if result["status"] == "success" else None
+                handle.write(json.dumps({**source["input_row"], "audio": audio}, ensure_ascii=False) + "\n")
+        os.replace(temporary, destination)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return str(destination.resolve())
+
+
 def run_pipeline(config, plan, backend_factory="tts_pipeline.backend:TTSBackend"):
     output = Path(config["output"]["dir"])
     _audio_directory(config)
@@ -368,6 +397,9 @@ def run_pipeline(config, plan, backend_factory="tts_pipeline.backend:TTSBackend"
             timing = _generate(config, plan, ledger, backend_factory)
             new_audio = timing["audio_seconds"]
             rows = ledger.rows()
+            terms = config["input"].get("format") == "terms_jsonl"
+            if terms:
+                print(f"[merge] assembling {len(plan['records'])} complete recordings", flush=True)
             # A regenerated segment invalidates any previous merged file even if
             # the new waveform happens to have exactly the same duration.
             with ThreadPoolExecutor(max_workers=config["runtime"]["merge_threads"]) as pool:
@@ -379,6 +411,7 @@ def run_pipeline(config, plan, backend_factory="tts_pipeline.backend:TTSBackend"
             os.replace(temporary, output / "manifest.jsonl")
             failures = [row for row in rows.values() if row["status"] != "success"]
             atomic_json(output / "failures.json", failures)
+            output_jsonl = _export_terms(output, plan["records"], records) if terms else None
             elapsed = time.monotonic() - start
             summary = {"success_segments": sum(row["status"] == "success" for row in rows.values()),
                        "failed_segments": len(failures), "success_records": sum(rec["status"] == "success" for rec in records),
@@ -388,6 +421,8 @@ def run_pipeline(config, plan, backend_factory="tts_pipeline.backend:TTSBackend"
                        "generation_seconds": timing["generation_seconds"], "startup_seconds": timing["startup_seconds"],
                        "generation_audio_seconds_per_second": new_audio / max(timing["generation_seconds"], .001),
                        "output_dir": str(output), "fingerprint": plan["fingerprint"]}
+            if output_jsonl:
+                summary["output_jsonl"] = output_jsonl
             atomic_json(output / "summary.json", summary)
             return summary
         finally:
