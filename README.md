@@ -6,7 +6,7 @@
 
 ### 中文术语长文批量合成
 
-使用 [configs/terms.yaml](configs/terms.yaml) 处理一个 UTF-8 JSONL 文件。每行一个对象，只有非空字符串 `句子` 会送去合成。`术语`、原始 `句子` 和其余字段保留在新文件里。相同术语可以出现多次。示例见 [data/terms.example.jsonl](data/terms.example.jsonl)。
+使用 [configs/terms.yaml](configs/terms.yaml) 处理 UTF-8 JSON 数组或 JSONL 文件。每条记录是一个对象，只有非空字符串 `句子` 会送去合成。`术语`、原始 `句子` 和其余字段保留在新文件里。相同术语可以出现多次。示例见 [data/terms.example.jsonl](data/terms.example.jsonl)。
 
 ```jsonl
 {"术语":"PC","句子":"开会前，先确认手机和PC登录的是同一个账号。"}
@@ -36,6 +36,31 @@ python3 -u run.py --config configs/terms.yaml --input "$INPUT"
 ```
 
 如果有片段重试后仍失败，对应行保留并写入 `"audio": null`，程序返回非零退出码。查看 `manifest.jsonl` 和 `failures.json` 定位失败记录。中断后用同一命令继续，保留 `segments/` 和 `state.sqlite3`。修改语料、音色库或实际朗读文本后用 `--output-dir` 指定新目录。
+
+#### 用上轮清单复用旧录音
+
+在 `configs/terms.yaml` 中设置 `input.path` 为本轮完整数据、`input.previous_path` 为上一轮带 `audio` 的结果，`output.dir` 指向新目录。默认 `previous_path: null` 仍按单文件处理。也可直接在命令行指定，下面的 `CURRENT` 请替换为实际路径。
+
+```bash
+CURRENT=/data/yb/datasets/terms-new.jsonl
+OLD=/data/data_process/yb/multilingual_asr/data/TTS-terms/with_audio.jsonl
+OUT=/data/data_process/yb/multilingual_asr/data/TTS-terms-v2
+python3 run.py --config configs/terms.yaml --input "$CURRENT" --previous "$OLD" --output-dir "$OUT" --dry-run
+python3 -u run.py --config configs/terms.yaml --input "$CURRENT" --previous "$OLD" --output-dir "$OUT"
+```
+
+两份输入均支持 JSON 数组和 JSONL。本轮的行数、顺序及元数据由第一份文件决定。匹配使用去除首尾空白、统一换行后的完整「句子」，不依赖行号。标点和内部空格的变化会产生新句子。仅在上一轮出现的行不会带入本轮。
+
+| 预检 `incremental` 计数 | 条件 | 处理 |
+| --- | --- | --- |
+| `new` | 上轮没有同一句子 | 新生成 |
+| `regenerate_pronunciation` | 上轮有同一句子，且本轮「术语」或「句子」命中 `text.pronunciations` | 按当前读法重新合成整条 |
+| `regenerate_missing_audio` | 未命中读法，但没有可读的旧 WAV | 补生成 |
+| `reuse` | 未命中读法且旧 WAV 可用 | 原样复制到新目录，无需推理 |
+
+命中规则与朗读替换共用相同的大小写和英文词边界，包含 `PC`、`PPT` 等全部配置项。上轮相对音频路径按上轮清单所在目录解析。同一句子若有多条可用录音，会按上轮顺序轮流复用。预检中的 `segments` 只统计要合成的片段。全部复用时可跳过模型和 GPU，复制需要相应的额外磁盘空间。
+
+运行期间可用 `tail -F "$OUT/with_audio.partial.jsonl"` 查看按完成顺序写入的记录。每个完成的 WAV 都在 `audio/` 中，失败行的 `audio` 为 `null`。结束时按本轮输入顺序发布 `with_audio.json` 数组和 `with_audio.jsonl`，随后删除临时清单。`manifest.jsonl` 中的 `action` 可用于核对每条记录的处理方式。断点续跑会根据任务状态重建临时清单，请保持两份输入、旧音频和本轮输出目录不变。
 
 #### 查看正在运行的任务
 

@@ -1,7 +1,7 @@
 """CPU-only preparation for reproducible, resumable batch speech generation.
 
 Paths are resolved by the configuration loader before calling ``prepare_jobs``.
-No model, CUDA, NumPy, or audio decoder is imported here. Reference recordings
+No model or CUDA is loaded. Incremental runs inspect previous audio headers. Reference recordings
 are content-hashed once, so replacing a recording invalidates the run fingerprint.
 """
 from __future__ import annotations
@@ -10,7 +10,10 @@ import csv
 import hashlib
 import json
 import re
+import sys
+import time
 import unicodedata
+from collections import deque
 from pathlib import Path
 from typing import Any
 
@@ -212,17 +215,88 @@ def _source_audio(value: Any, location: str) -> tuple[str, str, str]:
     return audio, normalized, stem
 
 
+def _term_rows(path):
+    # Keep large JSONL inputs streaming, including files with a .json suffix.
+    with path.open(encoding="utf-8-sig") as handle:
+        first = next((line.strip() for line in handle if line.strip()), "")
+    if first.startswith("[") or (first.startswith("{") and not first.endswith("}")):
+        yield from _json_rows(path)
+    else:
+        yield from _jsonl_rows(path)
+
+
+def _previous_terms(path):
+    if not path.is_file():
+        raise FileNotFoundError(f"input.previous_path does not exist: {path}")
+    index = {}
+    for number, row in _term_rows(path):
+        text = _nonempty_text(row.get("句子"), f"{path}:{number}.句子")
+        value = row.get("audio")
+        if text not in index:
+            index[text] = deque()
+        if isinstance(value, str) and value.strip():
+            index[text].append(value)
+    return index
+
+
+def _usable_wav(folder, value):
+    import soundfile as sf
+
+    try:
+        path = (folder / Path(value.strip()).expanduser()).resolve(strict=True)
+        if not path.is_file():
+            return None
+        stat = path.stat()
+        with path.open("rb") as handle:
+            # libsndfile may silently shorten a truncated PCM file to the
+            # available frames. Also check the RIFF size from the original WAV.
+            header = handle.read(8)
+            if header[:4] == b"RIFF" and int.from_bytes(header[4:], "little") + 8 > stat.st_size:
+                return None
+            handle.seek(0)
+            with sf.SoundFile(handle) as wav:
+                if wav.format not in {"WAV", "WAVEX", "RF64"} or wav.frames < 1 or wav.samplerate < 1:
+                    return None
+                wav.seek(wav.frames - 1)
+                if not wav.buffer_read(1, dtype="int16"):
+                    return None
+                return {"path": str(path), "size": stat.st_size, "mtime_ns": stat.st_mtime_ns,
+                        "frames": wav.frames, "sample_rate": wav.samplerate}
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def _reuse_decision(previous, folder, text, original, readings):
+    if text not in previous:
+        return {"action": "new"}
+    term = original.get("术语")
+    if readings.pattern:
+        for field in (text, term):
+            hit = readings.pattern.search(field) if isinstance(field, str) else None
+            if hit:
+                return {"action": "regenerate_pronunciation", "matched_term": hit[0]}
+    candidates = previous[text]
+    while candidates:
+        candidate = candidates.popleft()
+        source = candidate if isinstance(candidate, dict) else _usable_wav(folder, candidate)
+        if source:
+            # Rotate through multiple prior takes; extra repeats need no new inference.
+            candidates.append(source)
+            return {"action": "reuse", "reuse_audio": source}
+    return {"action": "regenerate_missing_audio"}
+
+
 def _expanded_input_rows(settings: dict):
     if settings.get("format") == "terms_jsonl":
         path = Path(settings.get("path") or "").expanduser().resolve()
         if not path.is_file():
-            raise ValueError(f"terms_jsonl requires one existing JSONL file at input.path: {path}")
+            raise ValueError(f"terms_jsonl requires one existing JSON or JSONL file at input.path: {path}")
         # All original fields are metadata, including any user-supplied id,
         # language, or voice_id. Physical line numbers also distinguish repeats.
-        for number, original in _jsonl_rows(path):
+        for number, original in _term_rows(path):
             location = f"{path}:line-{number}"
             text = _nonempty_text(original.get("句子"), f"{location}.句子")
-            if original.get("audio") not in (None, ""):
+            if original.get("audio") not in (None, "") and not settings.get("previous_path"):
                 raise ValueError(f"{location}: audio already has a value; use the original input JSONL")
             yield location, {"id": f"term-{number}", "text": text, "language": "Chinese"}, {
                 "input_line": number, "input_row": original, "output_filename": f"term_{number:08d}.wav",
@@ -368,6 +442,9 @@ def prepare_jobs(config: dict) -> dict:
     if naming not in {"auto", "hash", "source_sentence"}:
         raise ValueError("output.naming must be auto, hash, or source_sentence")
     terms = input_settings.get("format") == "terms_jsonl"
+    previous = None
+    if input_settings.get("previous_path") and not terms:
+        raise ValueError("input.previous_path requires input.format=terms_jsonl")
     if terms:
         from .term_text import TermReadings, split_term_text
 
@@ -383,20 +460,26 @@ def prepare_jobs(config: dict) -> dict:
         # Never replace the source JSONL with an export or internal metadata.
         source = Path(input_settings.get("path") or "").expanduser().resolve()
         output = Path(output_settings.get("dir") or ".").expanduser().resolve()
-        reserved = {"with_audio.jsonl", "manifest.jsonl", "manifest.jsonl.tmp", "plan.json", "voices.json",
+        reserved = {"with_audio.jsonl", "with_audio.json", "with_audio.partial.jsonl",
+                    "manifest.jsonl", "manifest.jsonl.tmp", "plan.json", "voices.json",
                     "summary.json", "failures.json", "config.resolved.json", "state.sqlite3", ".run.lock"}
+        reserved |= {f"{name}.tmp" for name in reserved}
         if source.parent == output and source.name.casefold() in reserved:
             raise ValueError("input.path collides with an output file; use a different output.dir")
+        if input_settings.get("previous_path"):
+            prior = Path(input_settings["previous_path"]).expanduser().resolve()
+            if prior.parent == output and prior.name.casefold() in reserved:
+                raise ValueError("input.previous_path collides with an output file; use a different output.dir")
+            previous = _previous_terms(prior)
+            last_report = time.monotonic()
+            interval = config.get("runtime", {}).get("progress_seconds", 10)
+            counts = dict.fromkeys(("reuse", "new", "regenerate_pronunciation", "regenerate_missing_audio"), 0)
     seed = generation.get("seed", 42)
     if isinstance(seed, bool) or not isinstance(seed, int):
         raise ValueError("generation.seed must be an integer")
     limits = {"Chinese": _positive_int(text_settings.get("max_chars_zh", 180), "text.max_chars_zh"),
               "English": _positive_int(text_settings.get("max_chars_en", 600), "text.max_chars_en")}
-    voices = load_voices(voice_settings)
-    voice_by_id = {voice["id"]: voice for voice in voices}
-    pools = {language: [v for v in voices if not voice_settings.get("match_language", True)
-                       or v["language"] in {language, "Common"}]
-             for language in limits}
+    voices = None
     records: list[dict] = []
     jobs: list[dict] = []
     seen: set[str] = set()
@@ -425,6 +508,22 @@ def prepare_jobs(config: dict) -> dict:
         if provenance:
             provenance["output_filename"] = filename
         language = _language(row.get("language") or input_settings.get("language", "auto"), text=text)
+        if previous is not None:
+            provenance.update(_reuse_decision(previous, prior.parent, text, provenance["input_row"], readings))
+            counts[provenance["action"]] += 1
+            if time.monotonic() - last_report >= interval:
+                print(f"[prepare] checked={sum(counts.values())} reuse={counts['reuse']} "
+                      f"to_generate={sum(counts.values()) - counts['reuse']}", file=sys.stderr, flush=True)
+                last_report = time.monotonic()
+            if "reuse_audio" in provenance:
+                records.append({"id": record_id, "source_id": source_id, "text": text,
+                                "language": language, "voice_id": None, "job_ids": [], **provenance})
+                continue
+        if voices is None:
+            voices = load_voices(voice_settings)
+            voice_by_id = {voice["id"]: voice for voice in voices}
+            pools = {lang: [v for v in voices if not voice_settings.get("match_language", True)
+                            or v["language"] in {lang, "Common"}] for lang in limits}
         selected = row.get("voice_id")
         if selected:
             if selected not in voice_by_id:
@@ -454,6 +553,7 @@ def prepare_jobs(config: dict) -> dict:
                         "language": language, "voice_id": selected, "job_ids": record_jobs, **provenance})
     if not records:
         raise ValueError("Input contains no text records")
+    voices = voices or []
     semantic_output = {"gap_ms": output_settings.get("gap_ms", 120)}
     # The default flat-text layout preserves existing run fingerprints. For
     # translated records, auto and source_sentence are equivalent; plain text
@@ -470,5 +570,8 @@ def prepare_jobs(config: dict) -> dict:
                          "records": sorted(records, key=lambda item: item["id"]),
                          "voices_resolved": voices,
                          "jobs": sorted(jobs, key=lambda item: item["job_id"])}
-    return {"records": records, "voices": voices, "jobs": jobs,
+    plan = {"records": records, "voices": voices, "jobs": jobs,
             "fingerprint": _canonical_hash(semantic_settings)}
+    if previous is not None:
+        plan["incremental"] = counts
+    return plan

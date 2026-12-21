@@ -72,10 +72,12 @@ class WaitForFirstWav(FakeBackend):
         if self.calls == 2:
             output = Path(self.config["output"]["dir"])
             first = output / "audio" / "term_00000001.wav"
+            live = output / "with_audio.partial.jsonl"
             deadline = time.monotonic() + 5
-            while not first.is_file() and time.monotonic() < deadline:
+            while not live.read_bytes().endswith(b"\n") and time.monotonic() < deadline:
                 time.sleep(.02)
-            if first.is_file() and not (output / "with_audio.jsonl").exists():
+            if (first.is_file() and not (output / "with_audio.jsonl").exists()
+                    and json.loads(live.read_text(encoding="utf-8"))["audio"] == str(first)):
                 self._log("early_audio", frames=sf.info(str(first)).frames)
         return super().generate(jobs)
 

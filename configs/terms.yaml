@@ -6,7 +6,8 @@ model:
 
 input:
   path: ../data/terms.example.jsonl
-  format: terms_jsonl           # 一行一条，只读“句子”，保留“术语”等原始字段
+  previous_path: null           # 上轮 with_audio.jsonl 或 JSON 数组；启用时请使用新的 output.dir
+  format: terms_jsonl           # 支持 JSON 数组或 JSONL，只读“句子”，保留“术语”等原始字段
   language: zh
 
 voices:

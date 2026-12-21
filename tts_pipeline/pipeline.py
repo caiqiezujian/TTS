@@ -1,17 +1,20 @@
 from __future__ import annotations
 
+import filecmp
 import importlib
 import json
 import multiprocessing as mp
 import os
 import queue
 import re
+import shutil
 import signal
 import tempfile
 import time
 import traceback
 from collections import deque
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from contextlib import nullcontext
 from pathlib import Path, PurePosixPath
 
 from .progress import Rate, duration
@@ -198,7 +201,7 @@ def _generate(config, plan, ledger, backend_factory, merges):
                 inboxes[index].put(jobs)
                 idle.remove(index)
             try:
-                event = events.get(timeout=0.25)
+                event = events.get(timeout=0.01 if merges.ready else 0.25)
             except queue.Empty:
                 event = None
             now = time.monotonic()
@@ -298,11 +301,12 @@ def _check_output_targets(config, plan):
     """Fail before generation on collisions or unowned existing audio files."""
     output = Path(config["output"]["dir"])
     if config["input"].get("format") == "terms_jsonl":
-        export = output / "with_audio.jsonl"
-        if export.is_symlink() or (export.exists() and (
-                not export.is_file() or not (output / "state.sqlite3").is_file()
-                or not (output / "plan.json").is_file())):
-            raise ValueError(f"Refusing to replace an unowned result file: {export}; use a different output.dir")
+        for name in ("with_audio.jsonl", "with_audio.json", "with_audio.partial.jsonl"):
+            export = output / name
+            if export.is_symlink() or (export.exists() and (
+                    not export.is_file() or not (output / "state.sqlite3").is_file()
+                    or not (output / "plan.json").is_file())):
+                raise ValueError(f"Refusing to replace an unowned result file: {export}; use a different output.dir")
     targets = {}
     for record in plan["records"]:
         target = _audio_path(record, config)
@@ -326,14 +330,45 @@ def _check_output_targets(config, plan):
             raise ValueError(f"Output audio already exists and is not owned by this record: {path}")
 
 
+def _copy_record(source, destination):
+    """Publish a byte-for-byte copy without sharing writable inodes across runs."""
+    path = Path(source["path"])
+
+    def check_source():
+        stat = path.stat()
+        if (stat.st_size, stat.st_mtime_ns) != (source["size"], source["mtime_ns"]):
+            raise RuntimeError(f"Previous WAV changed after planning: {path}")
+
+    check_source()
+    if destination.exists() and filecmp.cmp(path, destination, shallow=False):
+        return
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(prefix=".tts-copy-", suffix=".wav.tmp", dir=destination.parent)
+    os.close(fd)
+    temporary = Path(name)
+    try:
+        shutil.copyfile(path, temporary)
+        check_source()
+        os.replace(temporary, destination)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def _assemble_record(record, rows, config):
     import soundfile as sf
 
     destination = _audio_path(record, config)
     metadata = {key: record[key] for key in (
         "id", "source_id", "text", "language", "voice_id", "source_audio", "sentence_index",
-        "translation_lang", "source_start_ms", "source_end_ms", "source_speaker") if key in record}
+        "translation_lang", "source_start_ms", "source_end_ms", "source_speaker",
+        "action", "matched_term") if key in record}
     metadata["output_filename"] = destination.name
+    if "reuse_audio" in record:
+        source = record["reuse_audio"]
+        _copy_record(source, destination)
+        return {**metadata, "status": "success", "audio": str(destination), "reused_from": source["path"],
+                "sample_rate": source["sample_rate"], "frames": source["frames"], "segments": 0,
+                "duration_seconds": source["frames"] / source["sample_rate"]}
     failed = [job_id for job_id in record["job_ids"] if rows[job_id]["status"] != "success"]
     if failed:
         return {**metadata, "status": "failed", "failed_job_ids": failed}
@@ -383,9 +418,10 @@ def _write_silence(target, frames):
 class _RecordMerges:
     """Queue a record once all its segments are terminal, including on resume."""
 
-    def __init__(self, config, plan, ledger, pool):
+    def __init__(self, config, plan, ledger, pool, live):
         self.config = config
         self.pool = pool
+        self.live = live
         self.records = plan["records"]
         self.by_id = {rec["id"]: rec for rec in self.records}
         self.pieces = ledger.finished_rows()
@@ -413,7 +449,8 @@ class _RecordMerges:
         self.pieces[job["job_id"]] = piece
         self.remaining[rid] -= 1
         if self.remaining[rid] == 0:
-            self.ready.append(self.by_id[rid])
+            # Avoid queueing a fresh recording behind thousands of old WAVs.
+            self.ready.appendleft(self.by_id[rid])
 
     def poll(self):
         before = self.success
@@ -423,6 +460,8 @@ class _RecordMerges:
                 result = future.result()
                 self.results[result["id"]] = result
                 self.success += result["status"] == "success"
+                if self.live is not None:
+                    self.live.write(_term_line(self.by_id[result["id"]], result) + "\n")
         while self.ready and len(self.active) < 2 * self.config["runtime"]["merge_threads"]:
             record = self.ready.popleft()
             # The coordinator alone owns SQLite. Workers receive a snapshot
@@ -449,20 +488,29 @@ class _RecordMerges:
         return [self.results[record["id"]] for record in self.records]
 
 
-def _export_terms(output, planned, assembled):
+def _term_line(source, result):
+    audio = result["audio"] if result["status"] == "success" else None
+    return json.dumps({**source["input_row"], "audio": audio}, ensure_ascii=False)
+
+
+def _export_terms(output, planned, assembled, *, array=False):
     """Publish in input order, preserving failed rows without dangling paths."""
-    destination = output / "with_audio.jsonl"
+    destination = output / ("with_audio.json" if array else "with_audio.jsonl")
     descriptor, name = tempfile.mkstemp(prefix=".terms-", suffix=".tmp", dir=output)
     temporary = Path(name)
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
             if len(planned) != len(assembled):
                 raise RuntimeError("Cannot export terms: result count differs from input count")
-            for source, result in zip(planned, assembled):
+            if array:
+                handle.write("[\n")
+            for index, (source, result) in enumerate(zip(planned, assembled)):
                 if result["id"] != source["id"]:
                     raise RuntimeError("Cannot export terms: mismatched input and output IDs")
-                audio = result["audio"] if result["status"] == "success" else None
-                handle.write(json.dumps({**source["input_row"], "audio": audio}, ensure_ascii=False) + "\n")
+                handle.write(_term_line(source, result))
+                handle.write(",\n" if array and index + 1 < len(planned) else "\n")
+            if array:
+                handle.write("]\n")
         os.replace(temporary, destination)
     finally:
         temporary.unlink(missing_ok=True)
@@ -486,13 +534,18 @@ def run_pipeline(config, plan, backend_factory="tts_pipeline.backend:TTSBackend"
             recovered = ledger.recover_outputs()
             if recovered:
                 print(f"[resume] Regenerating {recovered} missing/invalid segments", flush=True)
-            with ThreadPoolExecutor(max_workers=config["runtime"]["merge_threads"]) as pool:
-                merges = _RecordMerges(config, plan, ledger, pool)
+            terms = config["input"].get("format") == "terms_jsonl"
+            partial = output / "with_audio.partial.jsonl"
+            if terms:
+                # Rebuild from the ledger on resume; never append stale rows.
+                partial.unlink(missing_ok=True)
+            live_output = partial.open("x", encoding="utf-8", buffering=1) if terms else nullcontext()
+            with live_output as live, ThreadPoolExecutor(max_workers=config["runtime"]["merge_threads"]) as pool:
+                merges = _RecordMerges(config, plan, ledger, pool, live)
                 timing = _generate(config, plan, ledger, backend_factory, merges)
                 records = merges.finish()
             new_audio = timing["audio_seconds"]
             rows = ledger.rows()
-            terms = config["input"].get("format") == "terms_jsonl"
             temporary = output / "manifest.jsonl.tmp"
             with temporary.open("w", encoding="utf-8") as handle:
                 for record in records:
@@ -500,7 +553,10 @@ def run_pipeline(config, plan, backend_factory="tts_pipeline.backend:TTSBackend"
             os.replace(temporary, output / "manifest.jsonl")
             failures = [row for row in rows.values() if row["status"] != "success"]
             atomic_json(output / "failures.json", failures)
-            output_jsonl = _export_terms(output, plan["records"], records) if terms else None
+            if terms:
+                output_jsonl = _export_terms(output, plan["records"], records)
+                output_json = _export_terms(output, plan["records"], records, array=True)
+                partial.unlink(missing_ok=True)
             elapsed = time.monotonic() - start
             summary = {"success_segments": sum(row["status"] == "success" for row in rows.values()),
                        "failed_segments": len(failures), "success_records": sum(rec["status"] == "success" for rec in records),
@@ -510,8 +566,11 @@ def run_pipeline(config, plan, backend_factory="tts_pipeline.backend:TTSBackend"
                        "generation_seconds": timing["generation_seconds"], "startup_seconds": timing["startup_seconds"],
                        "generation_audio_seconds_per_second": new_audio / max(timing["generation_seconds"], .001),
                        "output_dir": str(output), "fingerprint": plan["fingerprint"]}
-            if output_jsonl:
+            if terms:
                 summary["output_jsonl"] = output_jsonl
+                summary["output_json"] = output_json
+            if "incremental" in plan:
+                summary["incremental"] = plan["incremental"]
             atomic_json(output / "summary.json", summary)
             return summary
         finally:
