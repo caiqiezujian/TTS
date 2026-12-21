@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from functools import lru_cache
+import hashlib
 import re
 
 
@@ -29,19 +30,57 @@ def _pattern(keys):
     return re.compile("|".join(alternatives))
 
 
-def _spoken_form(text, rules, limit):
-    if rules is None:
-        rules = {}
-    if not isinstance(rules, dict) or any(
-        not isinstance(item, str) or not item.strip() for pair in rules.items() for item in pair
-    ):
-        raise ValueError("text.pronunciations must map nonempty strings to nonempty strings")
-    if not rules:
+class TermReadings:
+    """Validate and prepare all candidates once for the whole input file."""
+
+    def __init__(self, rules=None, *, context=None, choice="seeded"):
+        rules = {} if rules is None else rules
+        context = {} if context is None else context
+        if not isinstance(rules, dict):
+            raise ValueError("text.pronunciations must be a mapping")
+        if not isinstance(context, dict):
+            raise ValueError("text.pronunciation_context must be a mapping")
+        if choice not in ("first", "seeded"):
+            raise ValueError("text.pronunciation_choice must be first or seeded")
+        self.choice = choice
+        self.options = {}
+        for term, value in rules.items():
+            values = value if isinstance(value, list) else [value]
+            if (not isinstance(term, str) or not term.strip() or not values
+                    or any(not isinstance(v, str) or not v.strip() for v in values)):
+                raise ValueError(f"text.pronunciations[{term!r}] requires nonempty text or a list of readings")
+            template = context.get(term, "{}")
+            if not isinstance(template, str) or template.count("{}") not in (1, 2):
+                raise ValueError(f"Invalid text.pronunciation_context[{term!r}]")
+            prefix, *middle, suffix = template.split("{}")
+            options = []
+            for reading in values:
+                if middle:
+                    models, _, standard = reading.rpartition("、")
+                    if not models.strip() or not standard.strip():
+                        raise ValueError(f"text.pronunciation_context[{term!r}] expects two parts separated by 、")
+                    reading = models + middle[0] + standard
+                options.append(prefix + reading + suffix)
+            self.options[term] = options
+        self.pattern = _pattern(tuple(self.options)) if self.options else None
+
+    def select(self, term, row_key):
+        values = self.options[term]
+        if len(values) == 1 or self.choice == "first":
+            return values[0]
+        digest = hashlib.sha256(f"{row_key}\0{term}".encode("utf-8")).digest()
+        return values[int.from_bytes(digest[:8], "big") % len(values)]
+
+
+def _spoken_form(text, rules, limit, row_key):
+    if not isinstance(rules, TermReadings):
+        rules = TermReadings(rules)
+    if rules.pattern is None:
         return text, []
     parts, protected = [], []
     offset = length = 0
-    for match in _pattern(tuple(rules)).finditer(text):
-        spoken = rules[match[0]]
+    for match in rules.pattern.finditer(text):
+        spoken = rules.select(match[0], row_key)
         if len(spoken) > limit:
             raise ValueError(f"text.pronunciations[{match[0]!r}] exceeds text.max_chars_zh")
         parts.extend((text[offset:match.start()], spoken))
@@ -53,13 +92,14 @@ def _spoken_form(text, rules, limit):
     return "".join(parts), protected
 
 
-def split_term_text(text: str, max_chars: int, pronunciations: dict[str, str] | None = None) -> list[str]:
+def split_term_text(text: str, max_chars: int, pronunciations: TermReadings | dict | None = None,
+                    *, row_key: str = "") -> list[str]:
     """Return spoken chunks, keeping each configured reading in a single request."""
     if not isinstance(text, str) or not text.strip():
         raise ValueError("Cannot segment empty 句子")
     if isinstance(max_chars, bool) or not isinstance(max_chars, int) or max_chars < 1:
         raise ValueError("text.max_chars_zh must be a positive integer")
-    spoken, protected = _spoken_form(text, pronunciations, max_chars)
+    spoken, protected = _spoken_form(text, pronunciations, max_chars, row_key)
     if len(spoken) <= max_chars:
         return [spoken]
 

@@ -51,6 +51,26 @@ def read_rows(path):
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
 
 
+def test_repeatable_reading_per_row_across_chunks_and_reruns(tmp_path):
+    row = {"术语": "JSON", "句子": "请打开JSON文件。" * 8}
+    config, _, _ = setup_terms(tmp_path, [row] * 24)
+    config["text"].update(pronunciations={"JSON": ["Jason", "J S O N"]}, pronunciation_choice="seeded")
+    plan = prepare_jobs(config)
+    assert plan == prepare_jobs(config)
+    choices = set()
+    for record in plan["records"]:
+        assert record["input_row"] == row and len(record["job_ids"]) > 1
+        speech = "".join(job["text"] for job in plan["jobs"] if job["record_id"] == record["id"])
+        reading = "Jason" if "Jason" in speech else "J S O N"
+        assert speech == row["句子"].replace("JSON", reading)
+        choices.add(reading)
+    assert choices == {"Jason", "J S O N"}
+    config["text"]["pronunciation_choice"] = "first"
+    fixed = prepare_jobs(config)
+    assert fixed["fingerprint"] != plan["fingerprint"]
+    assert all("J S O N" not in job["text"] for job in fixed["jobs"])
+
+
 def test_terms_cli_previews_mixed_speech_and_eight_gpus_without_writing(tmp_path):
     config, source, output = setup_terms(tmp_path, [{"术语": "1+8+N", "句子": "1+8+N方案支持PC和PPT。" * 8}])
     settings = yaml.safe_load((PROJECT / "configs/terms.yaml").read_text(encoding="utf-8-sig"))

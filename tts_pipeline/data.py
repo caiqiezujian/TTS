@@ -369,7 +369,11 @@ def prepare_jobs(config: dict) -> dict:
         raise ValueError("output.naming must be auto, hash, or source_sentence")
     terms = input_settings.get("format") == "terms_jsonl"
     if terms:
-        from .term_text import split_term_text
+        from .term_text import TermReadings, split_term_text
+
+        readings = TermReadings(text_settings.get("pronunciations"),
+                                context=text_settings.get("pronunciation_context"),
+                                choice=text_settings.get("pronunciation_choice", "seeded"))
 
         if naming == "source_sentence":
             raise ValueError("output.naming=source_sentence requires translated sentences with audio")
@@ -433,7 +437,7 @@ def prepare_jobs(config: dict) -> dict:
             selected = pool[choice]["id"]
         if terms:
             try:
-                segments = split_term_text(text, limits[language], text_settings.get("pronunciations"))
+                segments = split_term_text(text, limits[language], readings, row_key=f"{seed}:{source_id}")
             except ValueError as error:
                 raise ValueError(f"{location}: {error}") from error
         else:

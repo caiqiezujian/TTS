@@ -19,10 +19,197 @@ voices:
 text:
   max_chars_zh: 120            # 按替换后的朗读文本计，优先在句末切分
   max_chars_en: 600
-  pronunciations:              # 只影响送给模型的文字。设为 {} 可关闭
+  pronunciation_choice: seeded  # seeded 按种子、行号和术语选择，first 固定选第一种
+  pronunciations:               # 单个读法或候选列表。设为 {} 可关闭全部替换
+    "CANN": "看N"
+    "TUP": "T U P"
+    "ESOP": "E S O P"
+    "HI模式": ["H I", "Hi"]
+    "Massive MIMO": ["Mimo", "M I M O"]
+    "Mate 70": "Mate 七零"
+    "Mate X": ["Mate 叉", "Mate X"]
+    "PON": ["Pon", "P O N"]
     "1+8+N": "一加八加 N"
+    "ADS": "A D S"
+    "ADS 5.0": "A D S 五点零"
+    "ALPS": ["Alps", "A L P S"]
+    "ARM": ["Arm", "A R M"]
+    "AT": "A T"
+    "AirEngine": "Air Engine"
+    "AirEngine 5776I-X6H & 5776I-X7H & 5776I-X6EH双频Wi-Fi 7 AP": ["Air Engine 五七七六 I 叉 六 H、五七七六 I 叉 七 H、五七七六 I 叉 六 EH、WiFi 七", "Air Engine 五七七六 I X 六 H、五七七六 I X 七 H、五七七六 I X 六 EH、WiFi 七"]
+    "AirEngine 5776I-X7EH双频Wi-Fi 7 AP": ["Air Engine 五七七六 I 叉 七 EH、WiFi 七", "Air Engine 五七七六 I X 七 EH、WiFi 七"]
+    "AirEngine 6760-X1 & 6760-X1E三频Wi-Fi 6 AP": ["Air Engine 六七六零 叉 一、六七六零 叉 一 E、WiFi 六", "Air Engine 六七六零 X 一、六七六零 X 一 E、WiFi 六"]
+    "AirEngine 6776-X6H & 6776-X6ETH Wi-Fi 7 AP": ["Air Engine 六七七六 叉 六 H、六七七六 叉 六 ETH、WiFi 七", "Air Engine 六七七六 X 六 H、六七七六 X 六 ETH、WiFi 七"]
+    "AirEngine 6776-X6TH-T Triple-Radio Wi-Fi 7 AP": ["Air Engine 六七七六 叉 六 TH T、WiFi 七", "Air Engine 六七七六 X 六 TH T、WiFi 七"]
+    "AirEngine 6776-X7TH三频Wi-Fi 7 AP": ["Air Engine 六七七六 叉 七 TH、WiFi 七", "Air Engine 六七七六 X 七 TH、WiFi 七"]
+    "AirEngine 6776I-X6TH & 6776I-X7TH & 6776I-X6ETH三频Wi-Fi 7 AP": ["Air Engine 六七七六 I 叉 六 TH、六七七六 I 叉 七 TH、六七七六 I 叉 六 ETH、WiFi 七", "Air Engine 六七七六 I X 六 TH、六七七六 I X 七 TH、六七七六 I X 六 ETH、WiFi 七"]
+    "AirEngine 8760-X1-PRO三频Wi-Fi 6 AP": ["Air Engine 八七六零 叉 一 Pro、WiFi 六", "Air Engine 八七六零 X 一 Pro、WiFi 六"]
+    "AirEngine 8760R-X1 & 8760R-X1E三频Wi-Fi 6 AP": ["Air Engine 八七六零 R 叉 一、八七六零 R 叉 一 E、WiFi 六", "Air Engine 八七六零 R X 一、八七六零 R X 一 E、WiFi 六"]
+    "AirEngine 8761-X1双频Wi-Fi 6 AP": ["Air Engine 八七六一 叉 一、WiFi 六", "Air Engine 八七六一 X 一、WiFi 六"]
+    "AirEngine 8771-X1T三频Wi-Fi 7 AP": ["Air Engine 八七七一 叉 一 T、WiFi 七", "Air Engine 八七七一 X 一 T、WiFi 七"]
+    "AirEngine 8776-X6THP三频Wi-Fi 7 AP": ["Air Engine 八七七六 叉 六 THP、WiFi 七", "Air Engine 八七七六 X 六 THP、WiFi 七"]
+    "AirEngine 8776I-X6ETHP-T三频Wi-Fi 7 AP": ["Air Engine 八七七六 I 叉 六 ETHP T、WiFi 七", "Air Engine 八七七六 I X 六 ETHP T、WiFi 七"]
+    "ArkUI-X": ["Ark UI 叉", "Ark UI X"]
+    "AscendEX": ["Ascend E 叉", "Ascend E X"]
+    "BEM": ["B E M", "Bem"]
+    "BERT": ["Bert", "B E R T"]
+    "BIOS": ["Bios", "B I O S"]
+    "CAGR": ["C A G R", "凯格尔"]
+    "CANN版本": "看N"
+    "CANN软件栈": "看N"
+    "CAS": ["C A S", "Cass"]
+    "CloudEngine XH16800系列数据中心交换机": ["Cloud Engine 叉 H 一六八零零", "Cloud Engine X H 一六八零零"]
+    "CloudEngine XH9000系列数据中心交换机": ["Cloud Engine 叉 H 九零零零", "Cloud Engine X H 九零零零"]
+    "Flexus云服务器X实例": ["叉", "X"]
+    "GAN": "Gan"
+    "HAP": ["Hap", "H A P"]
+    "HAR": ["Har", "H A R"]
+    "HIMA": ["Hima", "H I M A"]
+    "HiSec NG-SIEM": ["Hi Sec NG Sim", "Hi Sec NG S I E M"]
+    "HiSecEngine XH6655": ["Hi Sec Engine 叉 H 六六五五", "Hi Sec Engine X H 六六五五"]
+    "HiSecEngine XH6655 AI防火墙": ["Hi Sec Engine 叉 H 六六五五", "Hi Sec Engine X H 六六五五"]
+    "JSON": ["Jason", "J S O N"]
+    "MEC": ["M E C", "Mec"]
+    "MIMO": ["Mimo", "M I M O"]
+    "MaaS": ["Mass", "M A A S"]
+    "Mate 20 X": ["Mate 二零 叉", "Mate 二零 X"]
+    "Mate 20 X 5G": ["Mate 二零 叉 五 G", "Mate 二零 X 五 G"]
+    "Mate 70 Pro": "Mate 七零 Pro"
+    "Mate 90": "Mate 九零"
+    "Mate X2": ["Mate 叉 二", "Mate X 二"]
+    "Mate X2 典藏版": ["Mate 叉 二", "Mate X 二"]
+    "Mate X3": ["Mate 叉 三", "Mate X 三"]
+    "Mate X5": ["Mate 叉 五", "Mate X 五"]
+    "Mate X5 典藏版": ["Mate 叉 五", "Mate X 五"]
+    "Mate X6": ["Mate 叉 六", "Mate X 六"]
+    "Mate X6 典藏版": ["Mate 叉 六", "Mate X 六"]
+    "Mate X7": ["Mate 叉 七", "Mate X 七"]
+    "Mate X7 典藏版": ["Mate 叉 七", "Mate X 七"]
+    "Mate X8": ["Mate 叉 八", "Mate X 八"]
+    "Mate XT": ["Mate 叉 T", "Mate X T"]
+    "Mate XT 2": ["Mate 叉 T 二", "Mate X T 二"]
+    "Mate XT 非凡大师": ["Mate 叉 T", "Mate X T"]
+    "Mate XTs 非凡大师": ["Mate 叉 T S", "Mate X T S"]
+    "Mate Xs": ["Mate 叉 S", "Mate X S"]
+    "Mate Xs 2": ["Mate 叉 S 二", "Mate X S 二"]
+    "MateBook X": ["Mate Book 叉", "Mate Book X"]
+    "MateBook X Pro": ["Mate Book 叉 Pro", "Mate Book X Pro"]
+    "MateBook X Pro 微绒典藏版": ["Mate Book 叉 Pro", "Mate Book X Pro"]
+    "MatePad 12 X": ["Mate Pad 一二 叉", "Mate Pad 一二 X"]
+    "MateStation X": ["Mate Station 叉", "Mate Station X"]
+    "MindX": ["Mind 叉", "Mind X"]
+    "MindX SDK": ["Mind 叉 SDK", "Mind X SDK"]
+    "NAC": ["N A C", "Nack"]
+    "NAT": ["Nat", "N A T"]
+    "NAT网关": ["Nat", "N A T"]
+    "NaaS": ["N A A S", "Nass"]
+    "NetEngine XH系列路由器": ["Net Engine 叉 H", "Net Engine X H"]
+    "ORPO": ["O R P O", "Orpo"]
+    "OceanProtect X8100/X9100 专用备份存储": ["Ocean Protect 叉 八一零零、叉 九一零零", "Ocean Protect X 八一零零、X 九一零零"]
+    "OceanStor 容量型全闪存系列": "Ocean Stor"
+    "OceanStor 混合闪存存储系列": "Ocean Stor"
+    "OptiXstar T823E-X": ["T 八二三 E 叉", "T 八二三 E X"]
+    "OptiXtrans E9624X产品": ["E 九六二四 叉", "E 九六二四 X"]
+    "PEFT": ["Peft", "P E F T"]
+    "POL无源光网": ["P O L", "Pol"]
+    "PaaS": ["Pass", "P A A S"]
+    "Pura X": ["Pura 叉", "Pura X"]
+    "Pura X Max": ["Pura 叉 Max", "Pura X Max"]
+    "Pura X Max 典藏版": ["Pura 叉 Max", "Pura X Max"]
+    "Pura X View": ["Pura 叉 View", "Pura X View"]
+    "Pura X 典藏版": ["Pura 叉", "Pura X"]
+    "RAG": ["Rag", "R A G"]
+    "ROMA": ["Roma", "R O M A"]
+    "ROMA资产中心": ["Roma", "R O M A"]
+    "SAGA": ["Saga", "S A G A"]
+    "SASE": ["Sassy", "S A S E"]
+    "SIEM": ["Sim", "S I E M"]
+    "SIT": ["S I T", "Sit"]
+    "SXM": ["S 叉 M", "S X M"]
+    "SaaS": ["Sass", "S A A S"]
+    "SmartAX EA5800系列": ["Smart A 叉 EA 五八零零", "Smart A X EA 五八零零"]
+    "SoC": ["S O C", "Sock"]
+    "Sound X": ["Sound 叉", "Sound X"]
+    "X 研": ["叉 研", "X 研"]
+    "XD Fusion": ["叉 D", "X D"]
+    "XDR": ["叉 D R", "X D R"]
+    "aPaaS": ["A Pass", "A P A A S"]
+    "iSCSI": ["I Scuzzy", "I S C S I"]
+    "module.json5": ["Module 点 Jason 五", "Module 点 J S O N 五"]
+    "云数据库 RDS for MySQL": ["My S Q L", "My Sequel"]
+    "华为儿童手表 4X": ["四 叉", "四 X"]
+    "华为儿童手表 5X": ["五 叉", "五 X"]
+    "华为儿童手表 5X Pro": ["五 叉", "五 X"]
+    "华为畅享 60X": ["六零 叉", "六零 X"]
+    "华为畅享 70X": ["七零 叉", "七零 X"]
+    "华为路由 AX2 Pro": ["A 叉 二", "A X 二"]
+    "华为路由 AX3": ["A 叉 三", "A X 三"]
+    "华为路由 AX3 Pro": ["A 叉 三", "A X 三"]
+    "华为路由 AX6": ["A 叉 六", "A X 六"]
+    "华为路由 AX6 Pro": ["A 叉 六", "A X 六"]
+    "智界 RX": ["R 叉", "R X"]
+    "极狐 阿尔法S HI版": ["H I", "Hi"]
+    "配股/TUP": "配股、T U P"
     "PC": "P C"
     "PPT": "P P T"
+
+  # 当读法只覆盖术语的一部分时，保留前后文。设为 {} 可按上表原样整词替换。
+  # 一个 {} 代表完整读法。两个 {} 按最后一个顿号拆成型号与 WiFi 读法。
+  pronunciation_context:
+    "HI模式": "{}模式"
+    "Massive MIMO": "Massive {}"
+    "AirEngine 5776I-X6H & 5776I-X7H & 5776I-X6EH双频Wi-Fi 7 AP": "{}双频{} A P"
+    "AirEngine 5776I-X7EH双频Wi-Fi 7 AP": "{}双频{} A P"
+    "AirEngine 6760-X1 & 6760-X1E三频Wi-Fi 6 AP": "{}三频{} A P"
+    "AirEngine 6776-X6H & 6776-X6ETH Wi-Fi 7 AP": "{} {} A P"
+    "AirEngine 6776-X6TH-T Triple-Radio Wi-Fi 7 AP": "{} Triple-Radio {} A P"
+    "AirEngine 6776-X7TH三频Wi-Fi 7 AP": "{}三频{} A P"
+    "AirEngine 6776I-X6TH & 6776I-X7TH & 6776I-X6ETH三频Wi-Fi 7 AP": "{}三频{} A P"
+    "AirEngine 8760-X1-PRO三频Wi-Fi 6 AP": "{}三频{} A P"
+    "AirEngine 8760R-X1 & 8760R-X1E三频Wi-Fi 6 AP": "{}三频{} A P"
+    "AirEngine 8761-X1双频Wi-Fi 6 AP": "{}双频{} A P"
+    "AirEngine 8771-X1T三频Wi-Fi 7 AP": "{}三频{} A P"
+    "AirEngine 8776-X6THP三频Wi-Fi 7 AP": "{}三频{} A P"
+    "AirEngine 8776I-X6ETHP-T三频Wi-Fi 7 AP": "{}三频{} A P"
+    "CANN版本": "{}版本"
+    "CANN软件栈": "{}软件栈"
+    "CloudEngine XH16800系列数据中心交换机": "{}系列数据中心交换机"
+    "CloudEngine XH9000系列数据中心交换机": "{}系列数据中心交换机"
+    "Flexus云服务器X实例": "Flexus云服务器{}实例"
+    "HiSecEngine XH6655 AI防火墙": "{} AI防火墙"
+    "Mate X2 典藏版": "{} 典藏版"
+    "Mate X5 典藏版": "{} 典藏版"
+    "Mate X6 典藏版": "{} 典藏版"
+    "Mate X7 典藏版": "{} 典藏版"
+    "Mate XT 非凡大师": "{} 非凡大师"
+    "Mate XTs 非凡大师": "{} 非凡大师"
+    "MateBook X Pro 微绒典藏版": "{} 微绒典藏版"
+    "NAT网关": "{}网关"
+    "NetEngine XH系列路由器": "{}系列路由器"
+    "OceanProtect X8100/X9100 专用备份存储": "{} 专用备份存储"
+    "OceanStor 容量型全闪存系列": "{} 容量型全闪存系列"
+    "OceanStor 混合闪存存储系列": "{} 混合闪存存储系列"
+    "OptiXstar T823E-X": "OptiXstar {}"
+    "OptiXtrans E9624X产品": "OptiXtrans {}产品"
+    "POL无源光网": "{}无源光网"
+    "Pura X Max 典藏版": "{} 典藏版"
+    "Pura X 典藏版": "{} 典藏版"
+    "ROMA资产中心": "{}资产中心"
+    "SmartAX EA5800系列": "{}系列"
+    "XD Fusion": "{} Fusion"
+    "云数据库 RDS for MySQL": "云数据库 RDS for {}"
+    "华为儿童手表 4X": "华为儿童手表 {}"
+    "华为儿童手表 5X": "华为儿童手表 {}"
+    "华为儿童手表 5X Pro": "华为儿童手表 {} Pro"
+    "华为畅享 60X": "华为畅享 {}"
+    "华为畅享 70X": "华为畅享 {}"
+    "华为路由 AX2 Pro": "华为路由 {} Pro"
+    "华为路由 AX3": "华为路由 {}"
+    "华为路由 AX3 Pro": "华为路由 {} Pro"
+    "华为路由 AX6": "华为路由 {}"
+    "华为路由 AX6 Pro": "华为路由 {} Pro"
+    "智界 RX": "智界 {}"
+    "极狐 阿尔法S HI版": "极狐 阿尔法S {}版"
 
 engine:
   stage_config: ./deploy.yaml

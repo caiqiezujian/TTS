@@ -25,7 +25,9 @@ python3 -u run.py --config configs/terms.yaml --input "$INPUT"
 省略 `--input` 会使用配置里的 `input.path`，初始指向随仓库提供的两条示例。可用 `python3 -u run.py --config configs/terms.yaml --gpus 0 --output-dir ./outputs/terms-smoke` 先单卡试听这两条，正式任务使用独立的输出目录。
 
 - 预检报告的 `records` 是最终录音数，`segments` 是内部推理片段数。`spoken_segments_preview` 展示第一条的前五个片段，便于核对断句和读法。预检不加载模型。
-- 使用中文语言条件，保留英文。默认用 `text.pronunciations` 提示模型将 `1+8+N` 读作“一加八加 N”，将 `PC`、`PPT` 按字母读。规则区分大小写，只改变模型输入。需要其他读法时编辑映射，设为 `{}` 可关闭。最终发音请以试听为准。
+- `text.pronunciations` 作用于整段「句子」，支持单个读法和候选列表。按原文区分大小写和空格，同一位置优先匹配长词，例如 `ADS 5.0` 优先于 `ADS`。替换发生在分段之前，仅修改送入模型的文字。设为 `{}` 可关闭替换。实际发音请以试听为准。
+- `text.pronunciation_choice: seeded` 根据 `generation.seed`、输入行号和术语选择候选。同一行重复出现的同一术语读法一致，不同行可以不同。改为 `first` 则固定使用每个列表的第一项。
+- 部分读法只覆盖产品名中的一段。`text.pronunciation_context` 用 `{}` 标记读法所在位置，例如 `CANN版本` 的 `{}版本` 会生成「看N版本」。含两个占位符的 AirEngine 模板按最后一个顿号拆开型号和 WiFi 读法。需要完全按候选内容替换整个术语时，删除对应模板或将整个 `pronunciation_context` 设为 `{}`。
 - 每条记录从中文或通用参考库选择一个音色，所有片段共用。默认按朗读文本每段最多 120 字符，优先在句末和分句处切分。跨行片段共同组批，默认 GPU 0～7，每卡批量上限 16。待处理批次较少时只启动所需数量的 GPU 进程。
 - 每行按原顺序合成一条完整 WAV，相邻片段之间默认停顿 120 毫秒。文件名使用输入的物理行号，空行略过。合并结束后，输出目录中的 `with_audio.jsonl` 按输入顺序写入原字段和完整 WAV 的绝对路径。
 

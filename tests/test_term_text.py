@@ -1,9 +1,12 @@
 """Chinese term readings are applied to speech only and never split mid-reading."""
 from __future__ import annotations
 
-import pytest
+from pathlib import Path
 
-from tts_pipeline.term_text import split_term_text
+import pytest
+import yaml
+
+from tts_pipeline.term_text import TermReadings, split_term_text
 
 
 READINGS = {"1+8+N": "一加八加 N", "PC": "P C", "PPT": "P P T"}
@@ -54,7 +57,37 @@ def test_long_identifier_fallback_and_atomic_spaced_reading():
         split_term_text(text, 4, READINGS)
 
 
-@pytest.mark.parametrize("rules", [[], {"": "无"}, {"PC": " "}, {"PC": 3}, {8: "八"}])
+@pytest.mark.parametrize("rules", [[], {"": "无"}, {"PC": " "}, {"PC": 3}, {8: "八"},
+                                   {"A": []}, {"A": ["a", " "]}, {"A": ["a", None]}])
 def test_rejects_malformed_rules(rules):
     with pytest.raises(ValueError, match="pronunciations"):
         split_term_text("有效文本", 80, rules)
+
+
+def test_shipped_readings_match_whole_terms_and_preserve_product_names():
+    path = Path(__file__).resolve().parents[1] / "configs/terms.yaml"
+    config = yaml.safe_load(path.read_text(encoding="utf-8"))["text"]
+    rules = config["pronunciations"]
+    context = config["pronunciation_context"]
+    assert context.keys() <= rules.keys()
+    prepared = TermReadings(rules, context=context, choice="first")
+    limit = config["max_chars_zh"]
+    for key, values in prepared.options.items():
+        assert all(0 < len(value) <= limit for value in values)
+        assert split_term_text("有" + key + "。", limit, prepared) == ["有" + values[0] + "。"]
+    text = "测试CANN版本、ADS 5.0、NAT网关、华为路由 AX3 Pro、Massive MIMO和Flexus云服务器X实例。"
+    assert split_term_text(text, limit, prepared) == [
+        "测试看N版本、A D S 五点零、Nat网关、华为路由 A 叉 三 Pro、Massive Mimo和Flexus云服务器叉实例。"]
+    model = "AirEngine 6760-X1 & 6760-X1E三频Wi-Fi 6 AP"
+    assert prepared.options[model] == [
+        "Air Engine 六七六零 叉 一、六七六零 叉 一 E三频WiFi 六 A P",
+        "Air Engine 六七六零 X 一、六七六零 X 一 E三频WiFi 六 A P"]
+    assert split_term_text("CANN版本", limit, rules) == ["看N"]
+
+
+def test_invalid_choice_or_context():
+    with pytest.raises(ValueError, match="pronunciation_choice"):
+        TermReadings({"A": "a"}, choice="unknown")
+    for template in ("lost", "{}{}", 123):
+        with pytest.raises(ValueError, match="pronunciation_context"):
+            TermReadings({"A": "a"}, context={"A": template})
