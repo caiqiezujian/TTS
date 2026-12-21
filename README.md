@@ -35,6 +35,18 @@ python3 -u run.py --config configs/terms.yaml --input "$INPUT"
 
 如果有片段重试后仍失败，对应行保留并写入 `"audio": null`，程序返回非零退出码。查看 `manifest.jsonl` 和 `failures.json` 定位失败记录。中断后用同一命令继续，保留 `segments/` 和 `state.sqlite3`。修改语料、音色库或实际朗读文本后用 `--output-dir` 指定新目录。
 
+#### 查看正在运行的任务
+
+在仓库目录另开终端运行以下命令。监控只读任务数据库，不启动模型，按 Ctrl+C 只会退出监控。
+
+```bash
+python3 -m tts_pipeline.progress --config configs/terms.yaml --watch 10
+```
+
+如果启动时使用了 `--output-dir`，监控也传入同一个路径。不加 `--watch 10` 只打印一次。每次采样的 `segments` 包含成功和最终失败的片段，`audio_wavs` 是成品目录下的 WAV 文件数，`unchanged` 是监控观察到片段完成数未变的时间。至少采样两次且有新进度后，`generation_eta` 按近期片段速度估算剩余时分秒，不含最终合并和清单写入。批次长度不同会造成估值波动。
+
+旧版任务在全部片段完成后集中合并，更新代码不会改变已启动的进程。新版术语任务在相邻记录内按长度组批，每条记录的片段齐全后即可在 `audio/` 看到完整音频，生成顺序可能与行号不同。`runtime.progress_seconds` 控制主进程的打印间隔，默认每 10 秒报告一次，`audio` 表示已确认成功的完整录音数和计划总数。
+
 ### 用逐句 TTS 拼接语种切换音频
 
 在 `splice_codeswitch.py` 顶部配置五个路径。`ORIGINAL_JSONL` 指向原声的完整时间戳标注，`TRANSLATIONS_JSONL` 指向带整句切点与译文的清单，`TTS_AUDIO_DIR` 默认是 `/data/TTS`，`OUTPUT_AUDIO_DIR` 是新 WAV 目录。新增的 `TTS_ANNOTATIONS_JSONL` 指向逐条 TTS 的细粒度标注，每条有 `audios`、`messages`、`output.segments`（可序列化在 `output` 字符串中）和相对该 TTS 音频起点的 `timestamps`。首次使用安装 CPU 依赖，然后在仓库根目录运行脚本。

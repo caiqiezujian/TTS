@@ -11,9 +11,10 @@ import tempfile
 import time
 import traceback
 from collections import deque
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path, PurePosixPath
 
+from .progress import Rate, duration
 from .storage import Ledger, RunLock, atomic_json
 
 
@@ -140,10 +141,17 @@ def _stop_workers(processes, inboxes, graceful):
         inbox.close()
 
 
-def _generate(config, plan, ledger, backend_factory):
+def _generate(config, plan, ledger, backend_factory, merges):
     pending_ids = ledger.pending_ids()
     jobs_by_id = {job["job_id"]: job for job in plan["jobs"]}
-    pending = deque(build_batches([jobs_by_id[job_id] for job_id in pending_ids], config["engine"]["batch_size"]))
+    batch_size = config["engine"]["batch_size"]
+    jobs_left = [job for job in plan["jobs"] if job["job_id"] in pending_ids]
+    # Keep length bucketing, but don't send every short ending in the corpus
+    # ahead of every long opening. A few dispatch rounds still fill all GPUs.
+    window = (4 * batch_size * len(config["runtime"]["gpus"])
+              if config["input"].get("format") == "terms_jsonl" else max(1, len(jobs_left)))
+    pending = deque(batch for i in range(0, len(jobs_left), window)
+                    for batch in build_batches(jobs_left[i:i + window], batch_size))
     if not pending:
         return {"audio_seconds": 0.0, "generation_seconds": 0.0, "startup_seconds": 0.0}
     used_voice_ids = {jobs_by_id[job_id]["voice_id"] for job_id in pending_ids}
@@ -161,6 +169,9 @@ def _generate(config, plan, ledger, backend_factory):
     completed = 0
     start = time.monotonic()
     last_progress = start
+    rate = Rate()
+    interval = config["runtime"].get("progress_seconds", 10)
+    resumed = len(jobs_by_id) - len(pending_ids)
     first_dispatch = None
     last_completion = None
     graceful = False
@@ -180,6 +191,7 @@ def _generate(config, plan, ledger, backend_factory):
                 now = time.monotonic()
                 if first_dispatch is None:
                     first_dispatch = now
+                    rate.update(now, 0, len(pending_ids))
                 for job in jobs:
                     outstanding[job["job_id"]] = (index, now)
                 dispatched_at[index] = now
@@ -190,6 +202,7 @@ def _generate(config, plan, ledger, backend_factory):
             except queue.Empty:
                 event = None
             now = time.monotonic()
+            previous_completed = completed
             if event:
                 index = event["worker"]
                 if event["type"] == "fatal":
@@ -216,6 +229,9 @@ def _generate(config, plan, ledger, backend_factory):
                             pending.append([jobs_by_id[job_id]])
                         else:
                             completed += 1
+                    if completed != previous_completed:
+                        merges.terminal(jobs_by_id[job_id], event)
+            first_audio = merges.poll()
             for index, process in enumerate(processes):
                 if process.exitcode is not None:
                     raise RuntimeError(f"GPU worker {gpus[index]} exited unexpectedly (code {process.exitcode}); rerun to resume")
@@ -225,9 +241,16 @@ def _generate(config, plan, ledger, backend_factory):
                     raise TimeoutError(f"GPU {gpus[index]} batch timed out")
             if outstanding and now - min(value[1] for value in outstanding.values()) > config["runtime"]["batch_timeout"]:
                 raise TimeoutError("Generation/audio writing timed out; progress was saved")
-            if now - last_progress >= config["runtime"].get("progress_seconds", 10):
+            if (now - last_progress >= interval or first_audio or completed == len(pending_ids)
+                    or (completed == 1 and not previous_completed)):
                 elapsed = now - start
-                print(f"[progress] completed={completed}/{len(pending_ids)} inflight={len(outstanding)} batches_waiting={len(pending)} audio={total_audio_seconds/3600:.3f}h throughput={total_audio_seconds/max(elapsed,.001):.2f} audio-s/s", flush=True)
+                speed, eta = rate.update(now, completed, len(pending_ids)) if first_dispatch is not None else (0, None)
+                done = resumed + completed
+                print(f"[progress] segments={done}/{len(jobs_by_id)} ({done/len(jobs_by_id):.1%}) "
+                      f"failed_segments={merges.failed_segments} {merges.status()} "
+                      f"gpu_ready={len(initialized)}/{len(gpus)} inflight={len(outstanding)} "
+                      f"speed={speed:.2f} seg/s generation_eta={duration(eta)} elapsed={duration(elapsed)} "
+                      f"throughput={total_audio_seconds/max(elapsed,.001):.2f} audio-s/s", flush=True)
                 last_progress = now
         graceful = True
     finally:
@@ -357,6 +380,75 @@ def _write_silence(target, frames):
         frames -= count
 
 
+class _RecordMerges:
+    """Queue a record once all its segments are terminal, including on resume."""
+
+    def __init__(self, config, plan, ledger, pool):
+        self.config = config
+        self.pool = pool
+        self.records = plan["records"]
+        self.by_id = {rec["id"]: rec for rec in self.records}
+        self.pieces = ledger.finished_rows()
+        self.failed_segments = sum(row["status"] == "failed" for row in self.pieces.values())
+        self.remaining = {}
+        self.ready = deque()
+        self.active = set()
+        self.results = {}
+        self.success = 0
+        for rec in self.records:
+            count = sum(key not in self.pieces for key in rec["job_ids"])
+            self.remaining[rec["id"]] = count
+            if not count:
+                self.ready.append(rec)
+        self.poll()
+
+    def terminal(self, job, event):
+        rid = job["record_id"]
+        if event["ok"]:
+            piece = {key: event[key] for key in ("path", "frames", "sample_rate")}
+            piece["status"] = "success"
+        else:
+            piece = {"status": "failed"}
+            self.failed_segments += 1
+        self.pieces[job["job_id"]] = piece
+        self.remaining[rid] -= 1
+        if self.remaining[rid] == 0:
+            self.ready.append(self.by_id[rid])
+
+    def poll(self):
+        before = self.success
+        for future in tuple(self.active):
+            if future.done():
+                self.active.remove(future)
+                result = future.result()
+                self.results[result["id"]] = result
+                self.success += result["status"] == "success"
+        while self.ready and len(self.active) < 2 * self.config["runtime"]["merge_threads"]:
+            record = self.ready.popleft()
+            # The coordinator alone owns SQLite. Workers receive a snapshot
+            # containing only the closed, atomically published segment files.
+            rows = {key: self.pieces.pop(key) for key in record["job_ids"]}
+            self.active.add(self.pool.submit(_assemble_record, record, rows, self.config))
+        return before == 0 and self.success > 0
+
+    def status(self):
+        return (f"audio={self.success}/{len(self.records)} "
+                f"failed_records={len(self.results)-self.success} merging={len(self.active)+len(self.ready)}")
+
+    def finish(self):
+        interval = self.config["runtime"].get("progress_seconds", 10)
+        last = time.monotonic()
+        print(f"[merge] {self.status()}", flush=True)
+        while self.active or self.ready:
+            wait(self.active, timeout=interval, return_when=FIRST_COMPLETED)
+            self.poll()
+            if time.monotonic() - last >= interval:
+                print(f"[merge] {self.status()}", flush=True)
+                last = time.monotonic()
+        print(f"[merge] {self.status()} writing manifests", flush=True)
+        return [self.results[record["id"]] for record in self.records]
+
+
 def _export_terms(output, planned, assembled):
     """Publish in input order, preserving failed rows without dangling paths."""
     destination = output / "with_audio.jsonl"
@@ -394,16 +486,13 @@ def run_pipeline(config, plan, backend_factory="tts_pipeline.backend:TTSBackend"
             recovered = ledger.recover_outputs()
             if recovered:
                 print(f"[resume] Regenerating {recovered} missing/invalid segments", flush=True)
-            timing = _generate(config, plan, ledger, backend_factory)
+            with ThreadPoolExecutor(max_workers=config["runtime"]["merge_threads"]) as pool:
+                merges = _RecordMerges(config, plan, ledger, pool)
+                timing = _generate(config, plan, ledger, backend_factory, merges)
+                records = merges.finish()
             new_audio = timing["audio_seconds"]
             rows = ledger.rows()
             terms = config["input"].get("format") == "terms_jsonl"
-            if terms:
-                print(f"[merge] assembling {len(plan['records'])} complete recordings", flush=True)
-            # A regenerated segment invalidates any previous merged file even if
-            # the new waveform happens to have exactly the same duration.
-            with ThreadPoolExecutor(max_workers=config["runtime"]["merge_threads"]) as pool:
-                records = list(pool.map(lambda rec: _assemble_record(rec, rows, config), plan["records"]))
             temporary = output / "manifest.jsonl.tmp"
             with temporary.open("w", encoding="utf-8") as handle:
                 for record in records:

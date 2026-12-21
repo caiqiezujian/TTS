@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import math
 from pathlib import Path, PurePosixPath
 
 import yaml
@@ -43,6 +44,9 @@ def validate_config(config):
         value = config[section][key]
         if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
             raise ValueError(f"{section}.{key} must be a positive integer")
+    interval = config["runtime"].get("progress_seconds", 10)
+    if type(interval) not in (int, float) or not math.isfinite(interval) or interval <= 0:
+        raise ValueError("runtime.progress_seconds must be a positive finite number")
     if not isinstance(config["runtime"]["max_retries"], int) or config["runtime"]["max_retries"] < 0:
         raise ValueError("runtime.max_retries must be nonnegative")
     if config["output"]["gap_ms"] < 0:

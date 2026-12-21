@@ -112,6 +112,10 @@ class Ledger:
             self.db.execute("UPDATE jobs SET status=?, error=? WHERE id=?", ("pending" if retry else "failed", error, job_id))
         return retry
 
+    def finished_rows(self):
+        return {row["id"]: dict(row) for row in self.db.execute(
+            "SELECT id, status, path, frames, sample_rate FROM jobs WHERE status IN ('success', 'failed')")}
+
     def rows(self):
         return {row["id"]: dict(row) for row in self.db.execute("SELECT * FROM jobs")}
 
