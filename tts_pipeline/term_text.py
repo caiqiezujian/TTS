@@ -100,6 +100,11 @@ def split_term_text(text: str, max_chars: int, pronunciations: TermReadings | di
     if isinstance(max_chars, bool) or not isinstance(max_chars, int) or max_chars < 1:
         raise ValueError("text.max_chars_zh must be a positive integer")
     spoken, protected = _spoken_form(text, pronunciations, max_chars, row_key)
+    return split_spoken(spoken, protected, max_chars)
+
+
+def split_spoken(spoken, protected, max_chars):
+    """Split rendered speech while keeping every protected interval intact."""
     if len(spoken) <= max_chars:
         return [spoken]
 

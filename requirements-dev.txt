@@ -1,4 +1,5 @@
 -r requirements.txt
+openpyxl==3.1.5
 pytest>=8.3,<9
 # Public reference downloader integration tests (local HTTP and ZIP ranges).
 requests>=2.32.3,<3

@@ -4,6 +4,10 @@
 
 生成后的音频可以用独立的 [add_back 批量背景音工具](add_back/README.md) 处理：在 `add_back/config.yaml` 中配置原音频目录、输出目录、背景素材目录和背景强度，再运行 `python3 add_back/run.py`。背景目录支持任意层级嵌套，短素材默认随机拼接到覆盖完整原音频；默认以较轻的 25～30 dB SNR 混音，CPU 多进程运行，原始音频保留。仓库内置 20 条素材，也可直接改用自己的背景文件夹。
 
+### 英文字段 JSONL、Excel 读音表和真实中文录音
+
+输入使用 `term`、`id`、`text` 时，请使用 [独立运行指南](TEXTS.md) 和 [configs/texts.yaml](configs/texts.yaml)。支持递归取音色、拼读对照试听与按行导出。
+
 ### 中文术语长文批量合成
 
 使用 [configs/terms.yaml](configs/terms.yaml) 处理 UTF-8 JSON 数组或 JSONL 文件。每条记录是一个对象，只有非空字符串 `句子` 会送去合成。`术语`、原始 `句子` 和其余字段保留在新文件里。相同术语可以出现多次。示例见 [data/terms.example.jsonl](data/terms.example.jsonl)。

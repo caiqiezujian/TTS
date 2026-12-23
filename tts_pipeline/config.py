@@ -18,7 +18,7 @@ def load_config(path):
         if not isinstance(config.get(section), dict):
             raise ValueError(f"Missing configuration section: {section}")
     for section, key in (("input", "path"), ("input", "previous_path"), ("voices", "root"), ("voices", "manifest"),
-                         ("voices", "cache_dir"), ("engine", "stage_config"), ("output", "dir")):
+                         ("voices", "cache_dir"), ("text", "workbook"), ("engine", "stage_config"), ("output", "dir")):
         value = config[section].get(key)
         if value:
             resolved = Path(value).expanduser()

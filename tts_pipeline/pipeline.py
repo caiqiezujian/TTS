@@ -54,6 +54,7 @@ def _worker(index, gpu, config, voices, inbox, events, backend_factory):
     if os.name != "nt":
         os.setsid()  # vLLM descendants can be reaped as one process group on abort.
     os.environ["CUDA_VISIBLE_DEVICES"] = str(gpu)
+    os.environ["TTS_VOICE_OFFSET"] = str(index * len(voices) // len(config["runtime"]["gpus"]))
     os.environ["VLLM_WORKER_MULTIPROC_METHOD"] = "spawn"
     os.environ["TOKENIZERS_PARALLELISM"] = "false"
     for key in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
@@ -361,7 +362,7 @@ def _assemble_record(record, rows, config):
     metadata = {key: record[key] for key in (
         "id", "source_id", "text", "language", "voice_id", "source_audio", "sentence_index",
         "translation_lang", "source_start_ms", "source_end_ms", "source_speaker",
-        "action", "matched_term") if key in record}
+        "action", "matched_term", "pause_ms") if key in record}
     metadata["output_filename"] = destination.name
     if "reuse_audio" in record:
         source = record["reuse_audio"]
@@ -377,8 +378,9 @@ def _assemble_record(record, rows, config):
     if len(rates) != 1:
         return {**metadata, "status": "failed", "error": "Segment sample rates disagree"}
     sample_rate = rates.pop()
-    gap = round(sample_rate * config["output"]["gap_ms"] / 1000)
-    expected_frames = sum(piece["frames"] for piece in pieces) + gap * (len(pieces) - 1)
+    gaps = record.get("pause_ms", [config["output"]["gap_ms"]] * (len(pieces) - 1))
+    gap_frames = [round(sample_rate * gap / 1000) for gap in gaps]
+    expected_frames = sum(piece["frames"] for piece in pieces) + sum(gap_frames)
     valid = False
     if destination.exists():
         try:
@@ -395,8 +397,8 @@ def _assemble_record(record, rows, config):
         try:
             with sf.SoundFile(str(temporary), "w", samplerate=sample_rate, channels=1, format="WAV", subtype="PCM_16") as target:
                 for index, piece in enumerate(pieces):
-                    if index and gap:
-                        _write_silence(target, gap)
+                    if index and gap_frames[index-1]:
+                        _write_silence(target, gap_frames[index-1])
                     with sf.SoundFile(piece["path"]) as source:
                         for block in source.blocks(blocksize=65536, dtype="int16"):
                             target.write(block)
@@ -530,6 +532,8 @@ def run_pipeline(config, plan, backend_factory="tts_pipeline.backend:TTSBackend"
             _audio_directory(config).mkdir(parents=True, exist_ok=True)
             atomic_json(output / "config.resolved.json", config)
             atomic_json(output / "voices.json", plan["voices"])
+            if "voice_report" in plan:
+                atomic_json(output / "voice_report.json", {**plan["voice_report"], "rejected": plan["rejected"]})
             atomic_json(output / "plan.json", {"fingerprint": plan["fingerprint"], "records": plan["records"], "jobs": plan["jobs"]})
             recovered = ledger.recover_outputs()
             if recovered:
@@ -571,6 +575,9 @@ def run_pipeline(config, plan, backend_factory="tts_pipeline.backend:TTSBackend"
                 summary["output_json"] = output_json
             if "incremental" in plan:
                 summary["incremental"] = plan["incremental"]
+            for name in ("glossary", "voice_report"):
+                if name in plan:
+                    summary[name] = plan[name]
             atomic_json(output / "summary.json", summary)
             return summary
         finally:

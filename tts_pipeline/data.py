@@ -13,7 +13,7 @@ import re
 import sys
 import time
 import unicodedata
-from collections import deque
+from collections import Counter, deque
 from pathlib import Path
 from typing import Any
 
@@ -293,14 +293,25 @@ def _expanded_input_rows(settings: dict):
             raise ValueError(f"terms_jsonl requires one existing JSON or JSONL file at input.path: {path}")
         # All original fields are metadata, including any user-supplied id,
         # language, or voice_id. Physical line numbers also distinguish repeats.
+        field = settings.get("text_field", "句子")
+        wanted = set(settings.get("sample_terms", ()))
         for number, original in _term_rows(path):
+            if settings.get("sample_terms"):
+                label = original.get(settings.get("term_field", "term"))
+                if label not in wanted:
+                    continue
+                wanted.remove(label)
             location = f"{path}:line-{number}"
-            text = _nonempty_text(original.get("句子"), f"{location}.句子")
+            text = _nonempty_text(original.get(field), f"{location}.{field}")
             if original.get("audio") not in (None, "") and not settings.get("previous_path"):
                 raise ValueError(f"{location}: audio already has a value; use the original input JSONL")
             yield location, {"id": f"term-{number}", "text": text, "language": "Chinese"}, {
                 "input_line": number, "input_row": original, "output_filename": f"term_{number:08d}.wav",
             }
+            if settings.get("sample_terms") and not wanted:
+                break
+        if wanted:
+            raise ValueError(f"Trial terms missing from input: {sorted(wanted)}")
         return
     for location, row in _input_rows(settings):
         if "sentences" not in row and "translation_lang" not in row:
@@ -442,11 +453,18 @@ def prepare_jobs(config: dict) -> dict:
     if naming not in {"auto", "hash", "source_sentence"}:
         raise ValueError("output.naming must be auto, hash, or source_sentence")
     terms = input_settings.get("format") == "terms_jsonl"
-    previous = None
+    previous = glossary = None
+    rejected = []
     if input_settings.get("previous_path") and not terms:
         raise ValueError("input.previous_path requires input.format=terms_jsonl")
     if terms:
         from .term_text import TermReadings, split_term_text
+
+        if text_settings.get("workbook"):
+            from .glossary import Glossary
+            if input_settings.get("previous_path"):
+                raise ValueError("Workbook runs require a fresh input without previous_path")
+            glossary = Glossary(text_settings)
 
         readings = TermReadings(text_settings.get("pronunciations"),
                                 context=text_settings.get("pronunciation_context"),
@@ -460,7 +478,7 @@ def prepare_jobs(config: dict) -> dict:
         # Never replace the source JSONL with an export or internal metadata.
         source = Path(input_settings.get("path") or "").expanduser().resolve()
         output = Path(output_settings.get("dir") or ".").expanduser().resolve()
-        reserved = {"with_audio.jsonl", "with_audio.json", "with_audio.partial.jsonl",
+        reserved = {"with_audio.jsonl", "with_audio.json", "with_audio.partial.jsonl", "voice_report.json",
                     "manifest.jsonl", "manifest.jsonl.tmp", "plan.json", "voices.json",
                     "summary.json", "failures.json", "config.resolved.json", "state.sqlite3", ".run.lock"}
         reserved |= {f"{name}.tmp" for name in reserved}
@@ -480,11 +498,17 @@ def prepare_jobs(config: dict) -> dict:
     limits = {"Chinese": _positive_int(text_settings.get("max_chars_zh", 180), "text.max_chars_zh"),
               "English": _positive_int(text_settings.get("max_chars_en", 600), "text.max_chars_en")}
     voices = None
+    assignment = Counter()
+    balanced = voice_settings.get("selection") == "balanced"
+    limit = input_settings.get("limit")
+    if limit is not None:
+        _positive_int(limit, "input.limit")
     records: list[dict] = []
     jobs: list[dict] = []
     seen: set[str] = set()
     filenames: dict[str, str] = {}
-    for location, row, provenance in _expanded_input_rows(input_settings):
+    from itertools import islice
+    for location, row, provenance in islice(_expanded_input_rows(input_settings), limit):
         text = _nonempty_text(row.get("text"), location)
         original_id = row.get("id")
         if isinstance(original_id, bool) or not isinstance(original_id, (str, int)):
@@ -520,10 +544,17 @@ def prepare_jobs(config: dict) -> dict:
                                 "language": language, "voice_id": None, "job_ids": [], **provenance})
                 continue
         if voices is None:
-            voices = load_voices(voice_settings)
+            if voice_settings.get("extract"):
+                from .references import select_references
+                voices, rejected = select_references(voice_settings, output_settings["dir"])
+            else:
+                voices = load_voices(voice_settings)
             voice_by_id = {voice["id"]: voice for voice in voices}
             pools = {lang: [v for v in voices if not voice_settings.get("match_language", True)
                             or v["language"] in {lang, "Common"}] for lang in limits}
+            if balanced:
+                for candidates in pools.values():
+                    candidates.sort(key=lambda v: _canonical_hash([seed, v["id"]]))
         selected = row.get("voice_id")
         if selected:
             if selected not in voice_by_id:
@@ -532,15 +563,31 @@ def prepare_jobs(config: dict) -> dict:
             pool = pools[language]
             if not pool:
                 raise ValueError(f"No reference voice available for {language}; add a matching or common voice")
-            choice = int(_canonical_hash([seed, source_id]), 16) % len(pool)
+            choice = (assignment[language] if balanced else int(_canonical_hash([seed, source_id]), 16)) % len(pool)
             selected = pool[choice]["id"]
+            assignment[language] += 1
         if terms:
             try:
-                segments = split_term_text(text, limits[language], readings, row_key=f"{seed}:{source_id}")
+                if glossary:
+                    field = input_settings.get("term_field", "term")
+                    target = _nonempty_text(provenance["input_row"].get(field), field)
+                    segments = glossary.split(text, target, limits[language], f"{seed}:{source_id}")
+                else:
+                    segments = split_term_text(text, limits[language], readings, row_key=f"{seed}:{source_id}")
             except ValueError as error:
                 raise ValueError(f"{location}: {error}") from error
         else:
             segments = split_text(text, limits[language])
+        if terms and output_settings.get("pause_ms"):
+            pauses = []
+            for n, segment in enumerate(segments[:-1]):
+                last = segment.rstrip(' \t\n”’"）】》')[-1:]
+                kind = ("sentence" if last in "。！？!?…." else "clause" if last in "，、：；,;:" else "other")
+                low, high = output_settings["pause_ms"][kind]
+                if not 0 <= low <= high <= 5000:
+                    raise ValueError(f"Invalid output.pause_ms.{kind}")
+                pauses.append(low + int(_canonical_hash([seed, source_id, n, kind]), 16) % (high-low+1))
+            provenance["pause_ms"] = pauses
         record_jobs = []
         for index, segment in enumerate(segments):
             job_id = f"{record_id}_{index:06d}"
@@ -551,6 +598,8 @@ def prepare_jobs(config: dict) -> dict:
                          "seed": int(_canonical_hash([seed, job_id])[:8], 16) % (2 ** 31)})
         records.append({"id": record_id, "source_id": source_id, "text": text,
                         "language": language, "voice_id": selected, "job_ids": record_jobs, **provenance})
+        if glossary and len(records) % 10000 == 0:
+            print(f"[prepare] rows={len(records)} segments={len(jobs)}", file=sys.stderr, flush=True)
     if not records:
         raise ValueError("Input contains no text records")
     voices = voices or []
@@ -574,4 +623,12 @@ def prepare_jobs(config: dict) -> dict:
             "fingerprint": _canonical_hash(semantic_settings)}
     if previous is not None:
         plan["incremental"] = counts
+    if glossary:
+        plan["glossary"] = glossary.stats
+    if voice_settings.get("extract"):
+        usage = Counter(rec["voice_id"] for rec in records)
+        totals = [usage[v["id"]] for v in voices]
+        plan["voice_report"] = {"usable": len(voices), "assigned": sum(n > 0 for n in totals),
+                                "skipped": len(rejected), "min_rows": min(totals), "max_rows": max(totals)}
+        plan["rejected"] = rejected
     return plan

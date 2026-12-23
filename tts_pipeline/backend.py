@@ -201,7 +201,10 @@ class TTSBackend:
         codec = None
         prompts = {}
         try:
-            for voice in voices:
+            # Distribute first-time cache construction across workers. All workers
+            # still load all selected embeddings for dynamic batch dispatch.
+            offset = int(os.environ.get("TTS_VOICE_OFFSET", 0))
+            for voice in voices[offset:] + voices[:offset]:
                 mode = voice["mode"]
                 if mode not in {"icl", "x_vector_only"}:
                     raise ValueError(f"Voice {voice['id']}: unsupported resolved mode {mode!r}")
@@ -210,9 +213,12 @@ class TTSBackend:
                 digest = hashlib.sha256()
                 digest.update(("qwen-tts-omni-0.18.0-cache-v2" + model_key + mode).encode())
                 digest.update(str(voice.get("text", "")).encode())
-                with open(voice["audio"], "rb") as stream:
-                    for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-                        digest.update(chunk)
+                if "clip_frames" in voice:
+                    digest.update(("clip:" + voice["audio_sha256"]).encode())
+                else:
+                    with open(voice["audio"], "rb") as stream:
+                        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                            digest.update(chunk)
                 cache_path = cache_dir / (digest.hexdigest() + ".npz")
                 with FileLock(str(cache_path) + ".lock", timeout=1800):
                     if not cache_path.exists():
@@ -227,8 +233,14 @@ class TTSBackend:
                             speaker_encoder.load_state_dict(state, strict=True)
                             speaker_encoder.to(device="cuda:0", dtype=torch.bfloat16).eval()
                             del state
-                        wav, sr = sf.read(voice["audio"], dtype="float32", always_2d=True)
+                        wav, sr = sf.read(voice["audio"], dtype="float32", always_2d=True,
+                                          start=voice.get("start_frame", 0), frames=voice.get("clip_frames", -1))
                         wav = wav.mean(axis=1)
+                        if "clip_frames" in voice:
+                            actual = hashlib.sha256(str(sr).encode())
+                            actual.update(wav.tobytes())
+                            if actual.hexdigest() != voice["audio_sha256"]:
+                                raise ValueError(f"Reference changed after planning: {voice['id']}")
                         if wav.size < 1024 or not np.isfinite(wav).all():
                             raise ValueError(f"Voice {voice['id']}: invalid or too short reference waveform")
                         spk_wav = wav if sr == 24000 else librosa.resample(wav, orig_sr=sr, target_sr=24000)

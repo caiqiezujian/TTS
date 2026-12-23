@@ -38,6 +38,10 @@ def main(argv=None):
     parser.add_argument("--check-env", action="store_true", help="Print installed versions and visible GPU inventory")
     parser.add_argument("--gpus", help="Override runtime GPU indices, e.g. 0,1,2,3,4,5,6,7")
     parser.add_argument("--batch-size", type=int)
+    parser.add_argument("--reference-dir", help="Override voices.root with a directory of reference recordings")
+    parser.add_argument("--limit", type=int, help="Plan the first N records; use a separate output directory for trials")
+    parser.add_argument("--trial", choices=("spaced", "separated"),
+                        help="Try one row per configured trial term, in a separate output folder")
     parser.add_argument("--output-dir", help="Use a separate output directory for a different benchmark/model")
     args = parser.parse_args(argv)
     if args.check_env:
@@ -52,8 +56,18 @@ def main(argv=None):
         config["runtime"]["gpus"] = [int(item) for item in args.gpus.split(",")]
     if args.batch_size is not None:
         config["engine"]["batch_size"] = args.batch_size
+    if args.reference_dir:
+        config["voices"].update(root=str(Path(args.reference_dir).expanduser().resolve()), manifest=None)
+    if args.limit is not None:
+        config["input"]["limit"] = args.limit
     if args.output_dir:
         config["output"]["dir"] = str((Path.cwd() / Path(args.output_dir).expanduser()).resolve())
+    if args.trial:
+        if args.limit or not config["input"].get("trial_terms") or not config["text"].get("workbook"):
+            parser.error("--trial requires text.workbook and input.trial_terms, without --limit")
+        config["input"]["sample_terms"] = config["input"]["trial_terms"]
+        config["text"]["spelling_style"] = args.trial
+        config["output"]["dir"] += "-trial-" + args.trial
     validate_config(config)
     from tts_pipeline.data import prepare_jobs
     terms = config["input"].get("format") == "terms_jsonl"
@@ -69,7 +83,7 @@ def main(argv=None):
                 for rec in plan["records"][:5]]
     if terms:
         for rec, example in zip(plan["records"], examples):
-            example.update(input_line=rec["input_line"], term=rec["input_row"].get("术语"),
+            example.update(input_line=rec["input_line"], term=rec["input_row"].get(config["input"].get("term_field", "术语")),
                            segments=len(rec["job_ids"]))
             if "action" in rec:
                 example["action"] = rec["action"]
@@ -88,6 +102,7 @@ def main(argv=None):
                       "model": config["model"]["path"], "output": config["output"]["dir"],
                       **({"output_jsonl": str(Path(config["output"]["dir"]) / "with_audio.jsonl")} if terms else {}),
                       **({"incremental": plan["incremental"]} if "incremental" in plan else {}),
+                      **{k: plan[k] for k in ("glossary", "voice_report") if k in plan},
                       "output_examples": examples,
                       "fingerprint": plan["fingerprint"]}, ensure_ascii=False, indent=2), flush=True)
     if args.dry_run:

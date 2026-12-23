@@ -1,0 +1,98 @@
+# 路径相对本文件。服务器上重点检查 model.path、voices.root、output.dir、runtime.gpus。
+model:
+  path: /data/yb/models/Qwen3-TTS-12Hz-1.7B-Base
+  revision: null
+input:
+  format: terms_jsonl
+  path: ../data/texts.jsonl
+  text_field: text
+  term_field: term
+  language: zh
+  trial_terms: [SPDT, CTMT, ICT, CANN, CANN版本, 昇腾910B, XGS-PON, Mate X8, JSON, AT会议, STW大会, Pura X View, 华为路由 AX3 Pro, CCB评审, UI/UX, A2A]
+voices:
+  root: /data/yb/datasets/chinese_references
+  cache_dir: ../cache/texts-voices
+  mode: x_vector_only           # 无需转写，auto 可对未截短且配有同名 txt 的录音采用 ICL
+  selection: balanced           # 打乱后轮流使用，整条文本共享一种音色
+  extract:
+    seconds: 8
+    min_seconds: 3
+    windows: 16                 # 每份长录音最多比较的窗口数
+    workers: 8
+text:
+  workbook: ../data/华为新品与常用术语_20261223.xlsx
+  sheet: 完整词库
+  max_chars_zh: 130
+  max_chars_en: 600
+  pronunciation_choice: first   # first / second / seeded
+  spelling_style: spaced        # spaced 为 S P D T，separated 为 S、P、D、T
+  overrides: {}                 # 试听后可按原词填写完整口播形式，优先于工作簿
+  # 以下只指定读法片段在原词中的位置。实际读法从表格读取。
+  fragment_sources:
+    "1610阔型屏": "1610"
+    "20×长焦视频": "20×"
+    "MatePad 11.5 S": "MatePad 11.5 S"
+    "MatePad 11.5": "MatePad 11.5"
+    "MatePad 11.5 S 2025": "MatePad 11.5 S 2025"
+    "MatePad Pro 12 英寸": "12 英寸"
+    "896线双光路图像级激光雷达": "896线"
+    "16:9.5": "16:9.5"
+    "16:10": "16:10"
+    "16:9": "16:9"
+    "4:3": "4:3"
+    "3:2": "3:2"
+    "1:1": "1:1"
+    "120Hz": "120Hz"
+    "144Hz": "144Hz"
+    "60帧": "60帧"
+    "12GB+256GB": "12GB+256GB"
+    "16GB+512GB": "16GB+512GB"
+    "毕昇JDK": "毕昇"
+    "BiSheng": "BiSheng"
+    "CANN": "CANN"
+    "CANN版本": "CANN"
+    "CANN软件栈": "CANN"
+    "Flexus云服务器X实例": "X"
+    "CUDA": "CUDA"
+    "Ceph": "Ceph"
+    "CloudLink Mic 100系列全向USB/蓝牙会议音箱": ["CloudLink Mic 100", "USB/蓝牙"]
+    "KooCLI": "KooCLI"
+    "KooVerse": "KooVerse"
+    "Koo助手": "Koo"
+    "PyTorch昇腾适配插件": "PyTorch"
+    "PyTorch适配相关缩写": "PyTorch"
+    "TaiShan 200系列服务器": "TaiShan 200"
+    "TaiShan100服务器": "TaiShan100"
+    "TaiShan200 Pro服务器": "TaiShan200 Pro"
+    "TaiShan服务器": "TaiShan"
+    "乾崑OS": "乾崑"
+engine:
+  stage_config: ./deploy.yaml
+  dtype: bfloat16
+  batch_size: 16
+  enforce_eager: false
+  init_timeout: 1800
+generation:
+  seed: 42
+  temperature: 0.9
+  top_p: 1.0
+  top_k: 50
+  repetition_penalty: 1.05
+  max_new_tokens: 2048
+runtime:
+  gpus: [0, 1, 2, 3]
+  cpu_threads_per_worker: 4
+  writer_threads_per_worker: 2
+  merge_threads: 4
+  batch_timeout: 900
+  max_retries: 2
+  retry_failed: true
+  progress_seconds: 10
+output:
+  dir: /data/data_process/yb/multilingual_asr/data/TTS-texts-20261223
+  audio_subdir: audio
+  gap_ms: 100
+  pause_ms:                     # 只在内部片段衔接处加停顿，可删除此项改回固定 gap_ms
+    sentence: [100, 230]
+    clause: [40, 110]
+    other: [0, 35]
