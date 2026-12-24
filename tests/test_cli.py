@@ -137,6 +137,27 @@ class CLITests(unittest.TestCase):
         self.assertEqual(before["fingerprint"], after["fingerprint"])
         self.assert_no_model_or_output_side_effects()
 
+    def test_eight_gpu_override_without_merge_threads(self):
+        self.config["runtime"]["gpus"] = [0, 1, 2, 3]
+        del self.config["runtime"]["merge_threads"]
+        self.write_config()
+        process = self.run_cli("--dry-run", "--gpus", "0,1,2,3,4,5,6,7", "--batch-size", "16")
+        self.assertEqual(process.returncode, 0, process.stderr)
+        report = json.loads(process.stdout)
+        self.assertEqual(report["gpus"], list(range(8)))
+        self.assertEqual(report["batch_size_per_gpu"], 16)
+        self.assertEqual(load_config(self.config_path)["runtime"]["merge_threads"], 4)
+        self.assert_no_model_or_output_side_effects()
+
+    def test_explicit_merge_threads_is_preserved_and_validated(self):
+        self.config["runtime"]["merge_threads"] = 8
+        self.write_config()
+        self.assertEqual(load_config(self.config_path)["runtime"]["merge_threads"], 8)
+        self.config["runtime"]["merge_threads"] = 0
+        self.write_config()
+        with self.assertRaisesRegex(ValueError, "runtime.merge_threads must be a positive integer"):
+            load_config(self.config_path)
+
     def test_duplicate_gpu_ids_fail_before_output(self):
         process = self.run_cli("--dry-run", "--gpus", "0,0")
         self.assertEqual(process.returncode, 1, process.stdout + process.stderr)
