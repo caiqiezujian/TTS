@@ -8,10 +8,31 @@ from unittest.mock import patch
 
 import numpy as np
 
-from tts_pipeline.backend import TTSBackend, decode_audio_output, talker_truncated
+from tts_pipeline.backend import TTSBackend, _speaker_input, decode_audio_output, talker_truncated
 
 
 class BackendContractTests(unittest.TestCase):
+    def test_speaker_peak_overshoot_is_attenuated_without_changing_source(self):
+        for sign in (1, -1):
+            source = np.array([-1.0049, -0.25, 0, 0.8, 1.0451], dtype=np.float32) * sign
+            original = source.copy()
+            result, scaled = _speaker_input(source)
+            self.assertTrue(scaled)
+            self.assertEqual(result.dtype, np.float32)
+            self.assertAlmostEqual(float(np.max(np.abs(result))), 0.99, places=6)
+            np.testing.assert_allclose(result, original * (0.99 / 1.0451), rtol=1e-6)
+            np.testing.assert_array_equal(source, original)
+
+    def test_speaker_in_range_is_unchanged_and_invalid_input_is_rejected(self):
+        for peak in (0.0, 0.01, 1.0):
+            source = np.array([-peak, 0, peak], dtype=np.float32)
+            result, scaled = _speaker_input(source)
+            self.assertFalse(scaled)
+            self.assertIs(result, source)
+        for invalid in (np.inf, np.nan):
+            with self.assertRaises(ValueError):
+                _speaker_input(np.array([invalid], dtype=np.float32))
+
     def test_audio_shapes_and_finite_values(self):
         output = SimpleNamespace(multimodal_output={"model_outputs": [np.zeros((1, 1, 80))], "sr": [24000]})
         audio, sr = decode_audio_output(output)

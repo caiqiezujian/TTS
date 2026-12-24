@@ -24,6 +24,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import time
 import uuid
 
 import numpy as np
@@ -45,6 +46,16 @@ def _array(value):
     if hasattr(value, "detach"):
         value = value.detach().float().cpu().numpy()
     return np.asarray(value)
+
+
+def _speaker_input(samples):
+    """Limit peaks after resampling, without clipping or boosting quiet references."""
+    peak = float(np.max(np.abs(samples)))
+    if not np.isfinite(peak):
+        raise ValueError("Non-finite speaker waveform after resampling")
+    if peak <= 1.0:
+        return samples, False
+    return samples * np.float32(0.99 / peak), True
 
 
 def decode_audio_output(output):
@@ -200,6 +211,11 @@ class TTSBackend:
         speaker_encoder = None
         codec = None
         prompts = {}
+        gpu = os.environ.get("CUDA_VISIBLE_DEVICES", "?")
+        interval = self.config.get("runtime", {}).get("progress_seconds", 10)
+        last_report = time.monotonic()
+        created = attenuated = 0
+        print(f"[voice-cache] GPU={gpu} preparing={len(voices)}", flush=True)
         try:
             # Distribute first-time cache construction across workers. All workers
             # still load all selected embeddings for dynamic batch dispatch.
@@ -244,6 +260,10 @@ class TTSBackend:
                         if wav.size < 1024 or not np.isfinite(wav).all():
                             raise ValueError(f"Voice {voice['id']}: invalid or too short reference waveform")
                         spk_wav = wav if sr == 24000 else librosa.resample(wav, orig_sr=sr, target_sr=24000)
+                        # Resampling can overshoot even when source PCM is in range.
+                        # Keep the original waveform intact for ICL and source verification.
+                        spk_wav, scaled = _speaker_input(spk_wav)
+                        attenuated += int(scaled)
                         with torch.inference_mode():
                             mels = mel_spectrogram(
                                 torch.from_numpy(spk_wav).unsqueeze(0), n_fft=1024, num_mels=128,
@@ -273,6 +293,7 @@ class TTSBackend:
                                                     waveform=wav if mode == "icl" else np.empty(0, dtype=np.float32),
                                                     sample_rate=np.asarray(sr, dtype=np.int64))
                             os.replace(temporary, cache_path)
+                            created += 1
                         finally:
                             temporary.unlink(missing_ok=True)
                     with np.load(cache_path, allow_pickle=False) as archive:
@@ -295,6 +316,12 @@ class TTSBackend:
                         prompts[voice["id"]]["ref_audio"] = [
                             {"__ndarray__": True, "data": wav.tobytes(), "dtype": "float32", "shape": list(wav.shape)}, sr,
                         ]
+                now = time.monotonic()
+                done = len(prompts)
+                if done == len(voices) or now - last_report >= interval:
+                    print(f"[voice-cache] GPU={gpu} loaded={done}/{len(voices)} "
+                          f"created={created} reused={done-created} attenuated={attenuated}", flush=True)
+                    last_report = now
         finally:
             del speaker_encoder, codec
         return prompts
